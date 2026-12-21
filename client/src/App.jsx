@@ -166,7 +166,7 @@ export default function App() {
             onSwitchToSignup={() => navigate('signup')}
           />
         ) : (
-          <MatchPage user={user} />
+          <MatchPage user={user} onOpenLogin={() => navigate('login')} />
         )}
       </main>
     </div>

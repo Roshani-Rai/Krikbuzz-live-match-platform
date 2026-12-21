@@ -1,3 +1,4 @@
+import http from 'node:http';
 import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +9,7 @@ import { Match } from './models/Match.js';
 import { Ball } from './models/Ball.js';
 import { User } from './models/User.js';
 import { ensureDemoMatch, startDemoSimulator } from './services/simulator.js';
+import { attachWebSocketHub } from './ws/hub.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,15 +30,19 @@ async function start() {
 
   const app = createApp();
   const port = getPort();
+  const server = http.createServer(app);
+  const wsHub = attachWebSocketHub(server);
   const simulator = startDemoSimulator({ intervalMs: 2500 });
 
-  const server = app.listen(port, () => {
+  server.listen(port, () => {
     console.log(`Krikbuzz Live server listening on http://localhost:${port}`);
+    console.log(`WebSocket hub listening on ws://localhost:${port}/ws`);
     console.log('Demo match simulator started (1 ball every 2.5s for match "demo")');
   });
 
   async function shutdown() {
     simulator.stop();
+    await wsHub.close();
     server.close(async () => {
       await disconnectDB();
       process.exit(0);

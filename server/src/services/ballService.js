@@ -1,7 +1,11 @@
+import { EventEmitter } from 'node:events';
 import { Match } from '../models/Match.js';
 import { Ball, toPublicBall } from '../models/Ball.js';
 
 const EXTRA_TYPES = new Set(['none', 'wide', 'no-ball', 'bye']);
+
+// Emits 'ball' whenever a new ball is persisted, so the WebSocket hub broadcasts it immediately.
+export const ballEvents = new EventEmitter();
 
 export function normalizeBallInput(input) {
   const extraType = input.extraType || 'none';
@@ -55,7 +59,7 @@ export function normalizeBallInput(input) {
 
 /**
  * Atomically reserves the next seq number on Match using findOneAndUpdate + $inc,
- * then inserts the Ball document with that unique seq.
+ * then inserts the Ball document with that unique seq and emits 'ball'.
  * Safe under concurrent calls: MongoDB serializes the $inc on the Match document,
  * and the unique compound index (matchId, seq) enforces uniqueness on Ball.
  */
@@ -80,8 +84,11 @@ export async function recordBall(matchId, input) {
     ...normalized,
   });
 
+  const publicBall = toPublicBall(ball);
+  ballEvents.emit('ball', publicBall);
+
   return {
-    ball: toPublicBall(ball),
+    ball: publicBall,
     match: updatedMatch,
   };
 }

@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getMatchBallsApi, getMatchesApi, simulateBallApi } from '../auth/api.js';
+import { getMatchesApi, simulateBallApi } from '../auth/api.js';
+import { getToken } from '../auth/storage.js';
+import { computeLiveScorecards } from '../utils/scorecard.js';
 
-const POLL_INTERVAL_MS = 2000;
+const BASE_BACKOFF_MS = 500;
+const MAX_BACKOFF_MS = 10000;
 
 function formatBallBadge(ball) {
   if (ball.wicket) return { label: 'W', tone: 'wicket' };
@@ -24,22 +27,27 @@ function describeBall(ball) {
   return `${ball.runs} ${ball.runs === 1 ? 'run' : 'runs'}`;
 }
 
-export default function MatchPage({ user }) {
+export default function MatchPage({ user, onOpenLogin }) {
   const [match, setMatch] = useState(null);
   const [balls, setBalls] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [wsState, setWsState] = useState('idle'); // 'idle' | 'connecting' | 'connected' | 'reconnecting'
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [simulating, setSimulating] = useState(false);
   const [simError, setSimError] = useState('');
 
   const lastSeqRef = useRef(0);
-  const matchIdRef = useRef('demo');
+  const retryAttemptRef = useRef(0);
+  const retryTimerRef = useRef(null);
+  const wsRef = useRef(null);
 
   const mergeBalls = useCallback((incoming) => {
     if (!incoming || incoming.length === 0) return;
     setBalls((prev) => {
       const bySeq = new Map(prev.map((b) => [b.seq, b]));
       for (const ball of incoming) {
+        if (typeof ball.seq !== 'number') continue;
         bySeq.set(ball.seq, ball);
         if (ball.seq > lastSeqRef.current) {
           lastSeqRef.current = ball.seq;
@@ -49,41 +57,111 @@ export default function MatchPage({ user }) {
     });
   }, []);
 
-  const syncMatch = useCallback(async () => {
+  const loadMatchMetadata = useCallback(async () => {
     try {
       const matchesData = await getMatchesApi();
       const list = matchesData.matches || [];
       const activeMatch = list.find((m) => m.id === 'demo') || list[0] || null;
-
-      if (!activeMatch) {
-        setMatch(null);
-        setError('');
-        setLoading(false);
-        return;
-      }
-
-      if (matchIdRef.current !== activeMatch.id) {
-        matchIdRef.current = activeMatch.id;
-        lastSeqRef.current = 0;
-        setBalls([]);
-      }
-
       setMatch(activeMatch);
-      const ballsData = await getMatchBallsApi(activeMatch.id, lastSeqRef.current);
-      mergeBalls(ballsData.balls || []);
       setError('');
     } catch (err) {
       setError(err.message || 'Unable to load live match data.');
     } finally {
       setLoading(false);
     }
-  }, [mergeBalls]);
+  }, []);
 
+  // Load match metadata once (no polling!).
   useEffect(() => {
-    syncMatch();
-    const timer = setInterval(syncMatch, POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [syncMatch]);
+    loadMatchMetadata();
+  }, [loadMatchMetadata]);
+
+  // Connect to the WebSocket hub with automatic reconnect + exponential backoff.
+  useEffect(() => {
+    const matchId = match?.id;
+    const token = user ? getToken() : '';
+
+    if (!matchId || !token) {
+      setWsState('idle');
+      setReconnectAttempt(0);
+      return undefined;
+    }
+
+    let unmounted = false;
+
+    function clearRetryTimer() {
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    }
+
+    function connect() {
+      if (unmounted) return;
+      clearRetryTimer();
+
+      const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+      const since = lastSeqRef.current;
+      const wsUrl = `${protocol}://${window.location.host}/ws?matchId=${encodeURIComponent(
+        matchId
+      )}&since=${since}&token=${encodeURIComponent(token)}`;
+
+      setWsState(retryAttemptRef.current > 0 ? 'reconnecting' : 'connecting');
+
+      const socket = new WebSocket(wsUrl);
+      wsRef.current = socket;
+
+      socket.addEventListener('open', () => {
+        if (unmounted) {
+          socket.close();
+          return;
+        }
+        retryAttemptRef.current = 0;
+        setReconnectAttempt(0);
+        setWsState('connected');
+      });
+
+      socket.addEventListener('message', (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg && msg.type === 'ball') {
+            mergeBalls([msg]);
+          }
+        } catch {
+          // Ignore malformed frames.
+        }
+      });
+
+      socket.addEventListener('close', () => {
+        if (unmounted) return;
+        const attempt = retryAttemptRef.current + 1;
+        retryAttemptRef.current = attempt;
+        setReconnectAttempt(attempt);
+        setWsState('reconnecting');
+
+        const delay = Math.min(BASE_BACKOFF_MS * 2 ** (attempt - 1), MAX_BACKOFF_MS);
+        retryTimerRef.current = setTimeout(connect, delay);
+      });
+
+      socket.addEventListener('error', () => {
+        // Close event handles reconnect cleanly.
+        if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+          socket.close();
+        }
+      });
+    }
+
+    connect();
+
+    return () => {
+      unmounted = true;
+      clearRetryTimer();
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+    };
+  }, [match?.id, user, mergeBalls]);
 
   async function handleSimulateBall() {
     if (!match) return;
@@ -94,9 +172,6 @@ export default function MatchPage({ user }) {
       if (data.ball) {
         mergeBalls([data.ball]);
       }
-      if (data.match) {
-        setMatch({ ...data.match, scorecard: data.scorecard });
-      }
     } catch (err) {
       setSimError(err.message || 'Could not simulate next ball.');
     } finally {
@@ -104,10 +179,21 @@ export default function MatchPage({ user }) {
     }
   }
 
-  const currentCycleBalls = useMemo(() => {
-    if (!match) return [];
-    return balls.filter((b) => b.cycle === match.cycle);
+  const sc = useMemo(() => {
+    if (!match) return null;
+    if (balls.length > 0) {
+      return computeLiveScorecards(balls, match.cycle, match.innings);
+    }
+    return (
+      match.scorecard ||
+      computeLiveScorecards([], match.cycle, match.innings)
+    );
   }, [balls, match]);
+
+  const currentCycleBalls = useMemo(() => {
+    if (!sc) return [];
+    return balls.filter((b) => b.cycle === sc.cycle);
+  }, [balls, sc]);
 
   const recentBalls = useMemo(() => currentCycleBalls.slice(-8), [currentCycleBalls]);
   const feedBalls = useMemo(() => [...balls].reverse().slice(0, 40), [balls]);
@@ -125,14 +211,14 @@ export default function MatchPage({ user }) {
       <section className="card" role="alert">
         <h1 className="card-title">Unable to load match</h1>
         <p className="card-subtitle">{error}</p>
-        <button type="button" className="btn btn-primary" onClick={syncMatch}>
+        <button type="button" className="btn btn-primary" onClick={loadMatchMetadata}>
           Retry
         </button>
       </section>
     );
   }
 
-  if (!match) {
+  if (!match || !sc) {
     return (
       <section className="card">
         <h1 className="card-title">No live matches yet</h1>
@@ -141,33 +227,42 @@ export default function MatchPage({ user }) {
     );
   }
 
-  const sc = match.scorecard || {
-    cycle: match.cycle,
-    innings: match.innings,
-    current: { runs: 0, wickets: 0, overs: '0.0', runRate: 0 },
-    target: null,
-    innings1: { runs: 0, wickets: 0, overs: '0.0', runRate: 0 },
-    innings2: { runs: 0, wickets: 0, overs: '0.0', runRate: 0 },
-  };
-  const battingTeam = match.innings === 1 ? match.teamA : match.teamB;
-  const bowlingTeam = match.innings === 1 ? match.teamB : match.teamA;
+  const battingTeam = sc.innings === 1 ? match.teamA : match.teamB;
+  const bowlingTeam = sc.innings === 1 ? match.teamB : match.teamA;
+  const displayLastSeq = Math.max(match.lastSeq || 0, lastSeqRef.current);
 
   return (
     <div className="match-layout">
-      {error && (
-        <div className="alert alert-error" role="alert">
-          Reconnecting: {error}
+      {wsState === 'reconnecting' && (
+        <div className="alert alert-warning" role="status" aria-live="polite">
+          Reconnecting to live stream (attempt {reconnectAttempt})… Missed balls from #
+          {lastSeqRef.current} will catch up automatically.
+        </div>
+      )}
+
+      {!user && (
+        <div className="alert alert-info auth-prompt">
+          <span>Log in to connect to the live real-time WebSocket stream.</span>
+          <button type="button" className="btn btn-primary btn-compact" onClick={onOpenLogin}>
+            Log in
+          </button>
         </div>
       )}
 
       <section className="card scoreboard-card" aria-label="Live scoreboard">
         <div className="scoreboard-top">
-          <span className="live-pill">
+          <span className={`live-pill ${wsState === 'reconnecting' ? 'live-pill-warn' : ''}`}>
             <span className="live-dot" aria-hidden="true" />
-            LIVE
+            {wsState === 'connected'
+              ? 'LIVE'
+              : wsState === 'reconnecting'
+              ? 'RECONNECTING'
+              : wsState === 'connecting'
+              ? 'CONNECTING'
+              : 'SNAPSHOT'}
           </span>
           <span className="cycle-tag">
-            Cycle {match.cycle} · Innings {match.innings}
+            Cycle {sc.cycle} · Innings {sc.innings}
           </span>
         </div>
 
@@ -190,19 +285,17 @@ export default function MatchPage({ user }) {
           </div>
           <div className="stat-box">
             <span className="stat-label">Last Seq</span>
-            <span className="stat-val">#{match.lastSeq}</span>
+            <span className="stat-val">#{displayLastSeq}</span>
           </div>
           <div className="stat-box">
-            <span className="stat-label">
-              {match.innings === 2 ? 'Target' : 'Format'}
-            </span>
+            <span className="stat-label">{sc.innings === 2 ? 'Target' : 'Format'}</span>
             <span className="stat-val">
-              {match.innings === 2 && sc.target ? sc.target : `${match.oversPerInnings} ov`}
+              {sc.innings === 2 && sc.target ? sc.target : `${match.oversPerInnings} ov`}
             </span>
           </div>
         </div>
 
-        {match.innings === 2 && (
+        {sc.innings === 2 && (
           <p className="innings-note">
             1st innings: {match.teamA} {sc.innings1.runs}/{sc.innings1.wickets} ({sc.innings1.overs})
           </p>
@@ -249,12 +342,18 @@ export default function MatchPage({ user }) {
           <h2 id="feed-heading" className="section-title">
             Ball-by-ball feed
           </h2>
-          <span className="poll-note">Auto-refreshing</span>
+          <span className="poll-note">
+            {wsState === 'connected' ? 'WebSocket live' : wsState === 'reconnecting' ? 'Reconnecting…' : 'Log in for live'}
+          </span>
         </div>
 
         {feedBalls.length === 0 ? (
           <div className="empty-state">
-            <p>No balls bowled yet. Waiting for the first delivery…</p>
+            <p>
+              {user
+                ? 'No balls bowled yet. Waiting for the first delivery…'
+                : 'Log in to stream every ball in real time.'}
+            </p>
           </div>
         ) : (
           <ol className="ball-feed">
@@ -277,7 +376,7 @@ export default function MatchPage({ user }) {
                     </div>
                     <div className="ball-desc">
                       {describeBall(ball)}
-                      {ball.cycle !== match.cycle ? ` · Cycle ${ball.cycle}` : ''}
+                      {ball.cycle !== sc.cycle ? ` · Cycle ${ball.cycle}` : ''}
                     </div>
                   </div>
                 </li>
