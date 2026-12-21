@@ -1,0 +1,64 @@
+import { getToken } from './storage.js';
+
+async function request(path, { method = 'GET', body, auth = false } = {}) {
+  const headers = {};
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (auth) {
+    const token = getToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+
+  let response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    const error = new Error('Could not reach the server. Please check your connection and try again.');
+    error.status = 0;
+    throw error;
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    const error = new Error(data?.error || `Request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
+
+  return data;
+}
+
+export function signupApi({ name, email, password }) {
+  return request('/api/auth/signup', {
+    method: 'POST',
+    body: { name, email, password },
+  });
+}
+
+export function loginApi({ email, password }) {
+  return request('/api/auth/login', {
+    method: 'POST',
+    body: { email, password },
+  });
+}
+
+export function meApi() {
+  return request('/api/auth/me', { auth: true });
+}
+
+export function adminCheckApi() {
+  return request('/api/admin/check', { auth: true });
+}

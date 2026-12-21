@@ -2,9 +2,22 @@
   "name": "krikbuzz-live-server",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Backend API and WebSocket hub for Krikbuzz Live",
   "scripts": {
-    "test": "node -e \"console.log('server setup ok (no feature tests yet)')\"",
-    "start": "node -e \"console.log('server setup ok (no feature code yet)')\""
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "bcrypt": "^6.0.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.13.6"
+  },
+  "devDependencies": {
+    "mongodb-memory-server": "^12.1.0",
+    "supertest": "^7.3.2"
   }
 }
