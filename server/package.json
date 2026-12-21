@@ -1,0 +1,10 @@
+{
+  "name": "krikbuzz-live-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Backend API and WebSocket hub for Krikbuzz Live",
+  "scripts": {
+    "test": "node -e \"console.log('server setup ok (no feature tests yet)')\"",
+    "start": "node -e \"console.log('server setup ok (no feature code yet)')\""
+  }
+}
