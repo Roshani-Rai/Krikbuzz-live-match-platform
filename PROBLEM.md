@@ -1,7 +1,7 @@
 # Krikbuzz Live — Problem Statement & Requirements
 
 > **Event:** India AI Open — Round 2
-> **Submission Deadline:** Sun 27 Dec, 11:59 PM IST (links lock once submitted; GitHub repository link required)
+> **Submission Deadline:** Sun 27 Dec, 11:59 PM IST 
 
 ---
 
@@ -63,39 +63,5 @@ Authentication uses **Bearer token auth** (`Authorization: Bearer <token>`).
   - **(b)** "Ask the match" answers questions like `"who is the top scorer?"` from your stored data, never inventing a number, and refusing what the data can't answer.
 - **M7 Product quality:** Responsive mobile UI, loading, empty and error states, keyboard and screen-reader basics.
 
-### Good to Have
 
-- **G1:** Scale the WebSocket hub across 2 instances with Redis pub/sub.
-- **G2:** An AI innings summary with 3 highlights when an innings ends.
 
-### Bonus
-
-- Push notifications for wickets.
-- A PWA that works offline for the scorecard.
-- Voice "Ask the match".
-
----
-
-## Evaluation Checklist (Scoring Table)
-
-| Area | What we look for | Points |
-| --- | --- | ---: |
-| Auth and roles | Secure auth, roles on the server | 10 |
-| Live feed and data model | Sequenced balls, replay, correct scorecard | 12 |
-| Realtime | Our test: 50 clients on your live link, every ball to every client within 1 s; reconnect replay | 20 |
-| Predictions and leaderboard | Locking, scoring, no double predictions | 15 |
-| Fan chat | Realtime, rate limit, AI moderation | 10 |
-| AI features | Grounded commentary and answers, guardrails | 18 |
-| Engineering | Contract tests, unit tests, docs, commits, UX | 15 |
-| **Core Total** | | **100** |
-| Bonus | Any bonus feature, working live | +30 |
-
----
-
-## Walkthrough Questions
-
-The walkthrough will ask about:
-
-1. **How a reconnecting fan gets missed balls**
-2. **How you stop the AI from inventing stats**
-3. **What breaks first at 100,000 fans**
