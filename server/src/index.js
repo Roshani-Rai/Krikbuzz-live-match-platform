@@ -1,9 +1,13 @@
 import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connectDB } from './db.js';
+import { connectDB, disconnectDB } from './db.js';
 import { createApp } from './app.js';
 import { getJwtSecret, getMongoUri, getPort } from './config.js';
+import { Match } from './models/Match.js';
+import { Ball } from './models/Ball.js';
+import { User } from './models/User.js';
+import { ensureDemoMatch, startDemoSimulator } from './services/simulator.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,6 +19,8 @@ async function start() {
   try {
     getJwtSecret();
     await connectDB(getMongoUri());
+    await Promise.all([User.syncIndexes(), Match.syncIndexes(), Ball.syncIndexes()]);
+    await ensureDemoMatch();
   } catch (err) {
     console.error(`Startup failed: ${err.message}`);
     process.exit(1);
@@ -22,10 +28,23 @@ async function start() {
 
   const app = createApp();
   const port = getPort();
+  const simulator = startDemoSimulator({ intervalMs: 2500 });
 
-  app.listen(port, () => {
+  const server = app.listen(port, () => {
     console.log(`Krikbuzz Live server listening on http://localhost:${port}`);
+    console.log('Demo match simulator started (1 ball every 2.5s for match "demo")');
   });
+
+  async function shutdown() {
+    simulator.stop();
+    server.close(async () => {
+      await disconnectDB();
+      process.exit(0);
+    });
+  }
+
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
 
 start();

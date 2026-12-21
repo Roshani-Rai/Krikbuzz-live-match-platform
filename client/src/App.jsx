@@ -4,12 +4,14 @@ import { clearToken, getToken, setToken } from './auth/storage.js';
 import LoginPage from './pages/LoginPage.jsx';
 import SignupPage from './pages/SignupPage.jsx';
 import HomePage from './pages/HomePage.jsx';
+import MatchPage from './pages/MatchPage.jsx';
 
 function readRoute() {
   const path = window.location.pathname;
   if (path === '/signup') return 'signup';
   if (path === '/login') return 'login';
-  return 'home';
+  if (path === '/account') return 'account';
+  return 'match';
 }
 
 export default function App() {
@@ -19,7 +21,7 @@ export default function App() {
   const [bootError, setBootError] = useState('');
 
   function navigate(nextRoute) {
-    const path = nextRoute === 'home' ? '/' : `/${nextRoute}`;
+    const path = nextRoute === 'match' ? '/' : `/${nextRoute}`;
     if (window.location.pathname !== path) {
       window.history.pushState({}, '', path);
     }
@@ -41,7 +43,7 @@ export default function App() {
       if (!token) {
         if (!cancelled) {
           setBooting(false);
-          if (readRoute() === 'home') {
+          if (readRoute() === 'account') {
             navigate('login');
           }
         }
@@ -53,8 +55,8 @@ export default function App() {
         if (!cancelled) {
           setUser(data.user);
           setBootError('');
-          if (readRoute() !== 'home') {
-            navigate('home');
+          if (readRoute() === 'login' || readRoute() === 'signup') {
+            navigate('match');
           }
         }
       } catch (err) {
@@ -62,7 +64,9 @@ export default function App() {
           if (err.status === 401) {
             clearToken();
             setUser(null);
-            navigate('login');
+            if (readRoute() === 'account') {
+              navigate('login');
+            }
           } else {
             setBootError(err.message || 'Unable to verify your session.');
           }
@@ -84,23 +88,58 @@ export default function App() {
     setToken(token);
     setUser(authUser);
     setBootError('');
-    navigate('home');
+    navigate('match');
   }
 
   function handleLogout() {
     clearToken();
     setUser(null);
-    navigate('login');
+    navigate('match');
   }
 
   return (
     <div className="app-shell">
       <header className="top-bar">
-        <div className="brand">
+        <a
+          href="/"
+          className="brand"
+          onClick={(e) => {
+            e.preventDefault();
+            navigate('match');
+          }}
+        >
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Krikbuzz Live</span>
-        </div>
-        <span className="brand-tag">Match Centre</span>
+        </a>
+
+        <nav className="top-nav" aria-label="Main navigation">
+          {user ? (
+            <>
+              <button
+                type="button"
+                className={`nav-btn ${route === 'match' ? 'nav-btn-active' : ''}`}
+                onClick={() => navigate('match')}
+              >
+                Live
+              </button>
+              <button
+                type="button"
+                className={`nav-btn ${route === 'account' ? 'nav-btn-active' : ''}`}
+                onClick={() => navigate('account')}
+              >
+                Account
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="nav-btn nav-btn-active"
+              onClick={() => navigate(route === 'login' ? 'match' : 'login')}
+            >
+              {route === 'login' ? 'Live' : 'Log in'}
+            </button>
+          )}
+        </nav>
       </header>
 
       <main className="main-content">
@@ -112,20 +151,22 @@ export default function App() {
 
         {booting ? (
           <section className="card" aria-busy="true" aria-live="polite">
-            <p className="loading-text">Loading your account…</p>
+            <p className="loading-text">Loading…</p>
           </section>
-        ) : user ? (
+        ) : route === 'account' && user ? (
           <HomePage user={user} onLogout={handleLogout} />
-        ) : route === 'signup' ? (
+        ) : route === 'signup' && !user ? (
           <SignupPage
             onSuccess={handleAuthSuccess}
             onSwitchToLogin={() => navigate('login')}
           />
-        ) : (
+        ) : route === 'login' && !user ? (
           <LoginPage
             onSuccess={handleAuthSuccess}
             onSwitchToSignup={() => navigate('signup')}
           />
+        ) : (
+          <MatchPage user={user} />
         )}
       </main>
     </div>

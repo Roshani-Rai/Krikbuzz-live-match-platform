@@ -1,0 +1,198 @@
+import { Match, toPublicMatch } from '../models/Match.js';
+import { Ball } from '../models/Ball.js';
+import { computeScorecard, computeMatchScorecards } from '../scorecard.js';
+import { recordBall } from './ballService.js';
+
+export const DEMO_MATCH_ID = 'demo';
+
+const TEAMS = {
+  IND: {
+    name: 'IND',
+    batters: ['Rohit Sharma', 'Virat Kohli', 'Suryakumar Yadav', 'Hardik Pandya', 'Ravindra Jadeja', 'Rishabh Pant'],
+    bowlers: ['Jasprit Bumrah', 'Arshdeep Singh', 'Hardik Pandya', 'Ravindra Jadeja'],
+  },
+  AUS: {
+    name: 'AUS',
+    batters: ['Travis Head', 'David Warner', 'Mitchell Marsh', 'Steve Smith', 'Glenn Maxwell', 'Tim David'],
+    bowlers: ['Pat Cummins', 'Mitchell Starc', 'Josh Hazlewood', 'Adam Zampa'],
+  },
+};
+
+// Weighted outcomes so simulated matches look lively and include wides, no-balls, byes, boundaries, and wickets.
+const OUTCOMES = [
+  { weight: 22, runs: 0, extraType: 'none', isLegal: true, wicket: false },
+  { weight: 26, runs: 1, extraType: 'none', isLegal: true, wicket: false },
+  { weight: 12, runs: 2, extraType: 'none', isLegal: true, wicket: false },
+  { weight: 3, runs: 3, extraType: 'none', isLegal: true, wicket: false },
+  { weight: 12, runs: 4, extraType: 'none', isLegal: true, wicket: false },
+  { weight: 6, runs: 6, extraType: 'none', isLegal: true, wicket: false },
+  { weight: 6, runs: 1, extraType: 'wide', isLegal: false, wicket: false },
+  { weight: 4, runs: 1, extraType: 'no-ball', isLegal: false, wicket: false },
+  { weight: 3, runs: 1, extraType: 'bye', isLegal: true, wicket: false },
+  { weight: 6, runs: 0, extraType: 'none', isLegal: true, wicket: true },
+];
+
+const TOTAL_WEIGHT = OUTCOMES.reduce((sum, item) => sum + item.weight, 0);
+
+// Per-match queue so overlapping ticks/manual simulate calls transition overs, innings, and cycles cleanly.
+const matchQueues = new Map();
+
+function enqueueForMatch(matchId, fn) {
+  const prev = matchQueues.get(matchId) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  matchQueues.set(
+    matchId,
+    next.finally(() => {
+      if (matchQueues.get(matchId) === next) {
+        matchQueues.delete(matchId);
+      }
+    })
+  );
+  return next;
+}
+
+export function pickOutcome(rng = Math.random) {
+  const roll = rng() * TOTAL_WEIGHT;
+  let running = 0;
+  for (const outcome of OUTCOMES) {
+    running += outcome.weight;
+    if (roll < running) {
+      return { ...outcome };
+    }
+  }
+  return { ...OUTCOMES[0] };
+}
+
+export async function ensureDemoMatch() {
+  const match = await Match.findOneAndUpdate(
+    { _id: DEMO_MATCH_ID },
+    {
+      $setOnInsert: {
+        _id: DEMO_MATCH_ID,
+        title: 'India vs Australia — Live Demo',
+        teamA: 'IND',
+        teamB: 'AUS',
+        status: 'live',
+        oversPerInnings: 2,
+        lastSeq: 0,
+        cycle: 1,
+        innings: 1,
+      },
+    },
+    { upsert: true, returnDocument: 'after' }
+  );
+  return match;
+}
+
+export function simulateNextBall(matchId, { rng = Math.random, forcedOutcome } = {}) {
+  return enqueueForMatch(matchId, async () => {
+    const match = await Match.findById(matchId);
+    if (!match) {
+      const err = new Error(`Match not found: ${matchId}`);
+      err.status = 404;
+      throw err;
+    }
+
+    const maxLegalBalls = match.oversPerInnings * 6;
+    let cycle = match.cycle;
+    let innings = match.innings;
+
+    let cycleBalls = await Ball.find({ matchId, cycle }).sort({ seq: 1 }).lean();
+    let innings1Balls = cycleBalls.filter((b) => b.innings === 1);
+    let innings2Balls = cycleBalls.filter((b) => b.innings === 2);
+
+    if (innings === 1) {
+      const sc1 = computeScorecard(innings1Balls);
+      if (sc1.legalBalls >= maxLegalBalls || sc1.wickets >= 10) {
+        innings = 2;
+        await Match.updateOne({ _id: matchId }, { $set: { innings: 2 } });
+      }
+    } else if (innings === 2) {
+      const sc1 = computeScorecard(innings1Balls);
+      const sc2 = computeScorecard(innings2Balls);
+      const target = sc1.runs + 1;
+      if (sc2.legalBalls >= maxLegalBalls || sc2.wickets >= 10 || sc2.runs >= target) {
+        cycle += 1;
+        innings = 1;
+        await Match.updateOne({ _id: matchId }, { $set: { cycle, innings } });
+        cycleBalls = [];
+        innings1Balls = [];
+        innings2Balls = [];
+      }
+    }
+
+    const currentInningsBalls = innings === 1 ? innings1Balls : innings2Balls;
+    const currentScore = computeScorecard(currentInningsBalls);
+    const over = Math.floor(currentScore.legalBalls / 6);
+    const ballInOver = (currentScore.legalBalls % 6) + 1;
+
+    const battingTeamKey = innings === 1 ? match.teamA : match.teamB;
+    const bowlingTeamKey = innings === 1 ? match.teamB : match.teamA;
+    const battingRoster = TEAMS[battingTeamKey]?.batters || TEAMS.IND.batters;
+    const bowlingRoster = TEAMS[bowlingTeamKey]?.bowlers || TEAMS.AUS.bowlers;
+
+    const batterIdx = Math.min(currentScore.wickets, battingRoster.length - 1);
+    const bowlerIdx = over % bowlingRoster.length;
+    const batter = battingRoster[batterIdx];
+    const bowler = bowlingRoster[bowlerIdx];
+
+    const outcome = forcedOutcome || pickOutcome(rng);
+
+    const { ball, match: updatedMatch } = await recordBall(matchId, {
+      cycle,
+      innings,
+      over,
+      ballInOver,
+      runs: outcome.runs,
+      extraType: outcome.extraType,
+      isLegal: outcome.isLegal,
+      wicket: outcome.wicket,
+      batter,
+      bowler,
+    });
+
+    const updatedCycleBalls = [...cycleBalls, ball];
+    const scorecard = computeMatchScorecards(updatedCycleBalls, cycle, innings);
+
+    return {
+      ball,
+      match: toPublicMatch(updatedMatch),
+      scorecard,
+    };
+  });
+}
+
+export function startDemoSimulator({ intervalMs = 2500 } = {}) {
+  const safeInterval = Math.min(intervalMs, 3000);
+  let stopped = false;
+  let timer = null;
+
+  async function tick() {
+    if (stopped) return;
+    try {
+      await simulateNextBall(DEMO_MATCH_ID);
+    } catch (err) {
+      console.error('Demo simulator tick failed:', err?.message || err);
+    }
+  }
+
+  timer = setInterval(() => {
+    tick();
+  }, safeInterval);
+
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+
+  return {
+    intervalMs: safeInterval,
+    tick,
+    stop() {
+      stopped = true;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    },
+  };
+}
