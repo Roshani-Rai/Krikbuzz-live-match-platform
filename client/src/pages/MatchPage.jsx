@@ -8,13 +8,35 @@ import {
 } from '../auth/api.js';
 import { getToken } from '../auth/storage.js';
 import { computeLiveScorecards } from '../utils/scorecard.js';
+import MatchInfoCard from '../components/MatchInfoCard.jsx';
 import PredictionCard from '../components/PredictionCard.jsx';
 import LeaderboardCard from '../components/LeaderboardCard.jsx';
 import ChatPanel from '../components/ChatPanel.jsx';
 import AskMatchCard from '../components/AskMatchCard.jsx';
+import { FeedSkeleton, ScoreboardSkeleton } from '../components/Skeletons.jsx';
+import {
+  IconAsk,
+  IconBoard,
+  IconChat,
+  IconChevronDown,
+  IconClose,
+  IconLive,
+  IconLogout,
+  IconMenu,
+  IconPredict,
+  IconUser,
+} from '../components/Icons.jsx';
 
 const BASE_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 10000;
+
+const MOBILE_TABS = [
+  { id: 'live', label: 'Live', Icon: IconLive },
+  { id: 'predict', label: 'Predict', Icon: IconPredict },
+  { id: 'chat', label: 'Chat', Icon: IconChat },
+  { id: 'ask', label: 'Ask', Icon: IconAsk },
+  { id: 'board', label: 'Board', Icon: IconBoard },
+];
 
 function formatBallBadge(ball) {
   if (ball.wicket) return { label: 'W', tone: 'wicket' };
@@ -37,7 +59,13 @@ function describeBall(ball) {
   return `${ball.runs} ${ball.runs === 1 ? 'run' : 'runs'}`;
 }
 
-export default function MatchPage({ user, onOpenLogin }) {
+export default function MatchPage({
+  user,
+  bootError,
+  onOpenLogin,
+  onOpenAccount,
+  onLogout,
+}) {
   const [match, setMatch] = useState(null);
   const [balls, setBalls] = useState([]);
   const [leaderboard, setLeaderboard] = useState([]);
@@ -52,24 +80,39 @@ export default function MatchPage({ user, onOpenLogin }) {
   const [simulating, setSimulating] = useState(false);
   const [simError, setSimError] = useState('');
 
+  // UI-only navigation state
+  const [mobileTab, setMobileTab] = useState('live');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [newestBallSeq, setNewestBallSeq] = useState(null);
+
   const lastSeqRef = useRef(0);
   const retryAttemptRef = useRef(0);
   const retryTimerRef = useRef(null);
   const wsRef = useRef(null);
+  const userMenuRef = useRef(null);
 
-  const mergeBalls = useCallback((incoming) => {
+  const mergeBalls = useCallback((incoming, { animate = false } = {}) => {
     if (!incoming || incoming.length === 0) return;
+    let latestSeq = null;
     setBalls((prev) => {
       const bySeq = new Map(prev.map((b) => [b.seq, b]));
       for (const ball of incoming) {
         if (typeof ball.seq !== 'number') continue;
+        const isBrandNew = !bySeq.has(ball.seq);
         bySeq.set(ball.seq, ball);
         if (ball.seq > lastSeqRef.current) {
           lastSeqRef.current = ball.seq;
+          if (isBrandNew) {
+            latestSeq = ball.seq;
+          }
         }
       }
       return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
     });
+    if (animate && latestSeq !== null) {
+      setNewestBallSeq(latestSeq);
+    }
   }, []);
 
   const mergeChatMessage = useCallback((incoming) => {
@@ -81,6 +124,7 @@ export default function MatchPage({ user, onOpenLogin }) {
   }, []);
 
   const loadMatchMetadata = useCallback(async () => {
+    setLoading(true);
     try {
       const matchesData = await getMatchesApi();
       const list = matchesData.matches || [];
@@ -124,7 +168,7 @@ export default function MatchPage({ user, onOpenLogin }) {
     }
   }, []);
 
-  // Load match metadata & initial leaderboard once (no polling!).
+  // Load match metadata & initial leaderboard/chat once (no polling!).
   useEffect(() => {
     loadMatchMetadata();
   }, [loadMatchMetadata]);
@@ -137,6 +181,27 @@ export default function MatchPage({ user, onOpenLogin }) {
       setMyPredictions([]);
     }
   }, [match?.id, user, refreshMyPredictions]);
+
+  // Escape key closes drawer & user menu; outside click closes user menu.
+  useEffect(() => {
+    function handleKeyDown(event) {
+      if (event.key === 'Escape') {
+        setDrawerOpen(false);
+        setUserMenuOpen(false);
+      }
+    }
+    function handlePointerDown(event) {
+      if (userMenuRef.current && !userMenuRef.current.contains(event.target)) {
+        setUserMenuOpen(false);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, []);
 
   // Connect to the WebSocket hub with automatic reconnect + exponential backoff.
   useEffect(() => {
@@ -188,7 +253,7 @@ export default function MatchPage({ user, onOpenLogin }) {
           const msg = JSON.parse(event.data);
           if (!msg) return;
           if (msg.type === 'ball') {
-            mergeBalls([msg]);
+            mergeBalls([msg], { animate: true });
           } else if (msg.type === 'leaderboard' && Array.isArray(msg.leaderboard)) {
             setLeaderboard(msg.leaderboard);
             setLbLoading(false);
@@ -226,7 +291,6 @@ export default function MatchPage({ user, onOpenLogin }) {
       });
 
       socket.addEventListener('error', () => {
-        // Close event handles reconnect cleanly.
         if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
           socket.close();
         }
@@ -252,7 +316,7 @@ export default function MatchPage({ user, onOpenLogin }) {
     try {
       const data = await simulateBallApi(match.id);
       if (data.ball) {
-        mergeBalls([data.ball]);
+        mergeBalls([data.ball], { animate: true });
       }
     } catch (err) {
       setSimError(err.message || 'Could not simulate next ball.');
@@ -281,30 +345,44 @@ export default function MatchPage({ user, onOpenLogin }) {
     return balls.filter((b) => b.cycle === sc.cycle);
   }, [balls, sc]);
 
-  // Determine the next unlocked over for prediction in the current cycle.
+  // Determine the next unlocked over and how many legal balls remain before lock.
   const predictionTarget = useMemo(() => {
     if (!match || !sc) {
-      return { targetInnings: 1, targetOver: 0, isLockedByMatch: true };
+      return { targetInnings: 1, targetOver: 0, ballsToLock: null, isLockedByMatch: true };
     }
     const maxOvers = match.oversPerInnings || 2;
     const innBalls = currentCycleBalls.filter((b) => b.innings === sc.innings);
 
     if (innBalls.length === 0) {
-      return { targetInnings: sc.innings, targetOver: 0, isLockedByMatch: false };
+      return { targetInnings: sc.innings, targetOver: 0, ballsToLock: null, isLockedByMatch: false };
     }
+
+    const legalBallsInInnings = innBalls.filter((b) => b.isLegal).length;
+    const ballsIntoCurrentOver = legalBallsInInnings % 6;
+    const ballsToLock = ballsIntoCurrentOver === 0 ? 6 : 6 - ballsIntoCurrentOver;
 
     const highestStartedOver = Math.max(...innBalls.map((b) => b.over));
     const nextOver = highestStartedOver + 1;
 
     if (nextOver < maxOvers) {
-      return { targetInnings: sc.innings, targetOver: nextOver, isLockedByMatch: false };
+      return {
+        targetInnings: sc.innings,
+        targetOver: nextOver,
+        ballsToLock,
+        isLockedByMatch: false,
+      };
     }
 
     if (sc.innings === 1) {
-      return { targetInnings: 2, targetOver: 0, isLockedByMatch: false };
+      return {
+        targetInnings: 2,
+        targetOver: 0,
+        ballsToLock,
+        isLockedByMatch: false,
+      };
     }
 
-    return { targetInnings: 2, targetOver: maxOvers - 1, isLockedByMatch: true };
+    return { targetInnings: 2, targetOver: maxOvers - 1, ballsToLock: null, isLockedByMatch: true };
   }, [match, sc, currentCycleBalls]);
 
   const existingPrediction = useMemo(() => {
@@ -321,238 +399,508 @@ export default function MatchPage({ user, onOpenLogin }) {
 
   const lastScoredPrediction = useMemo(() => {
     if (!sc) return null;
-    return (
-      myPredictions.find((p) => p.cycle === sc.cycle && p.scored) || null
-    );
+    return myPredictions.find((p) => p.cycle === sc.cycle && p.scored) || null;
   }, [myPredictions, sc]);
 
   const recentBalls = useMemo(() => currentCycleBalls.slice(-8), [currentCycleBalls]);
-  const feedBalls = useMemo(() => [...balls].reverse().slice(0, 40), [balls]);
+  const feedBalls = useMemo(() => [...balls].reverse().slice(0, 50), [balls]);
+  const latestBall = balls.length > 0 ? balls[balls.length - 1] : null;
 
-  if (loading) {
-    return (
-      <section className="card" aria-busy="true" aria-live="polite">
-        <p className="loading-text">Loading live match…</p>
-      </section>
-    );
-  }
+  const battingTeam = match && sc ? (sc.innings === 1 ? match.teamA : match.teamB) : '';
+  const bowlingTeam = match && sc ? (sc.innings === 1 ? match.teamB : match.teamA) : '';
+  const displayLastSeq = match ? Math.max(match.lastSeq || 0, lastSeqRef.current) : 0;
 
-  if (error && !match) {
-    return (
-      <section className="card" role="alert">
-        <h1 className="card-title">Unable to load match</h1>
-        <p className="card-subtitle">{error}</p>
-        <button type="button" className="btn btn-primary" onClick={loadMatchMetadata}>
-          Retry
-        </button>
-      </section>
-    );
-  }
-
-  if (!match || !sc) {
-    return (
-      <section className="card">
-        <h1 className="card-title">No live matches yet</h1>
-        <p className="card-subtitle">Check back soon when the demo match starts.</p>
-      </section>
-    );
-  }
-
-  const battingTeam = sc.innings === 1 ? match.teamA : match.teamB;
-  const bowlingTeam = sc.innings === 1 ? match.teamB : match.teamA;
-  const displayLastSeq = Math.max(match.lastSeq || 0, lastSeqRef.current);
+  const statusTone =
+    wsState === 'connected'
+      ? 'live'
+      : wsState === 'reconnecting'
+      ? 'reconnecting'
+      : 'offline';
+  const statusLabel =
+    wsState === 'connected'
+      ? 'Live'
+      : wsState === 'reconnecting'
+      ? 'Reconnecting'
+      : wsState === 'connecting'
+      ? 'Connecting'
+      : 'Offline';
 
   return (
-    <div className="match-layout">
-      {wsState === 'reconnecting' && (
-        <div className="alert alert-warning" role="status" aria-live="polite">
-          Reconnecting to live stream (attempt {reconnectAttempt})… Missed balls from #
-          {lastSeqRef.current} will catch up automatically.
-        </div>
-      )}
+    <div className="dashboard-shell">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
 
-      {!user && (
-        <div className="alert alert-info auth-prompt">
-          <span>Log in to connect to the live real-time WebSocket stream.</span>
-          <button type="button" className="btn btn-primary btn-compact" onClick={onOpenLogin}>
-            Log in
+      {/* Fixed Top Bar */}
+      <header className="topbar">
+        <div className="topbar-left">
+          <button
+            type="button"
+            className="icon-btn hamburger-btn"
+            aria-label="Open match info and leaderboard"
+            aria-expanded={drawerOpen}
+            aria-controls="sidebar-drawer"
+            onClick={() => setDrawerOpen(true)}
+          >
+            <IconMenu size={20} />
           </button>
+
+          <a href="/" className="brand" onClick={(e) => { e.preventDefault(); setMobileTab('live'); }}>
+            <span className="brand-dot" aria-hidden="true" />
+            <span className="brand-name">Krikbuzz Live</span>
+          </a>
+
+          {match && (
+            <div className="topbar-match">
+              <span className="topbar-match-name">
+                {match.teamA} vs {match.teamB}
+              </span>
+              <span className="topbar-match-sep" aria-hidden="true">·</span>
+              <span className="live-badge">
+                <span className="live-pulse-dot" aria-hidden="true" />
+                LIVE
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="topbar-right">
+          <span
+            className={`conn-indicator conn-${statusTone}`}
+            role="status"
+            aria-live="polite"
+            title={`Connection status: ${statusLabel}`}
+          >
+            <span className="conn-dot" aria-hidden="true" />
+            <span className="conn-label">{statusLabel}</span>
+          </span>
+
+          {user ? (
+            <div className="user-menu-wrap" ref={userMenuRef}>
+              <button
+                type="button"
+                className="user-menu-btn"
+                aria-haspopup="menu"
+                aria-expanded={userMenuOpen}
+                aria-label={`Account menu for ${user.name}`}
+                onClick={() => setUserMenuOpen((prev) => !prev)}
+              >
+                <span className="user-avatar" aria-hidden="true">
+                  {user.name.slice(0, 1).toUpperCase()}
+                </span>
+                <span className="user-menu-name">{user.name}</span>
+                <IconChevronDown size={14} />
+              </button>
+
+              {userMenuOpen && (
+                <div className="user-dropdown" role="menu">
+                  <div className="user-dropdown-meta">
+                    <strong>{user.name}</strong>
+                    <span>{user.email}</span>
+                    <span className={`role-badge role-${user.role}`}>{user.role}</span>
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dropdown-item"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onOpenAccount();
+                    }}
+                  >
+                    <IconUser size={16} />
+                    Account &amp; Role
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dropdown-item dropdown-item-danger"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onLogout();
+                    }}
+                  >
+                    <IconLogout size={16} />
+                    Log out
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button type="button" className="btn btn-primary topbar-login-btn" onClick={onOpenLogin}>
+              Log in
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Reconnecting / Boot error banner */}
+      {(wsState === 'reconnecting' || bootError) && (
+        <div className="global-banner-wrap">
+          {wsState === 'reconnecting' && (
+            <div className="global-banner banner-warn" role="status" aria-live="polite">
+              Reconnecting… (attempt {reconnectAttempt}). Missed balls after #{lastSeqRef.current} will catch up automatically.
+            </div>
+          )}
+          {bootError && (
+            <div className="global-banner banner-error" role="alert">
+              {bootError}
+            </div>
+          )}
         </div>
       )}
 
-      <section className="card scoreboard-card" aria-label="Live scoreboard">
-        <div className="scoreboard-top">
-          <span className={`live-pill ${wsState === 'reconnecting' ? 'live-pill-warn' : ''}`}>
-            <span className="live-dot" aria-hidden="true" />
-            {wsState === 'connected'
-              ? 'LIVE'
-              : wsState === 'reconnecting'
-              ? 'RECONNECTING'
-              : wsState === 'connecting'
-              ? 'CONNECTING'
-              : 'SNAPSHOT'}
-          </span>
-          <span className="cycle-tag">
-            Cycle {sc.cycle} · Innings {sc.innings}
-          </span>
-        </div>
-
-        <h1 className="match-title">{match.title}</h1>
-        <p className="match-teams">
-          <strong>{battingTeam}</strong> batting vs {bowlingTeam}
-        </p>
-
-        <div className="score-main" aria-live="polite">
-          <span className="score-value">
-            {sc.current.runs}/{sc.current.wickets}
-          </span>
-          <span className="score-overs">({sc.current.overs} ov)</span>
-        </div>
-
-        <div className="score-stats">
-          <div className="stat-box">
-            <span className="stat-label">Run Rate</span>
-            <span className="stat-val">{sc.current.runRate.toFixed(2)}</span>
-          </div>
-          <div className="stat-box">
-            <span className="stat-label">Last Seq</span>
-            <span className="stat-val">#{displayLastSeq}</span>
-          </div>
-          <div className="stat-box">
-            <span className="stat-label">{sc.innings === 2 ? 'Target' : 'Format'}</span>
-            <span className="stat-val">
-              {sc.innings === 2 && sc.target ? sc.target : `${match.oversPerInnings} ov`}
+      {/* Phone-only sticky mini scoreboard */}
+      {match && sc && (
+        <div className="mobile-mini-score" aria-label="Live score summary">
+          <div className="mms-left">
+            <span className="mms-teams">
+              <strong>{battingTeam}</strong> vs {bowlingTeam}
+            </span>
+            <span className="mms-meta">
+              Inn {sc.innings} · Cycle {sc.cycle} · RR {sc.current.runRate.toFixed(2)}
             </span>
           </div>
-        </div>
-
-        {sc.innings === 2 && (
-          <p className="innings-note">
-            1st innings: {match.teamA} {sc.innings1.runs}/{sc.innings1.wickets} ({sc.innings1.overs})
-          </p>
-        )}
-
-        {recentBalls.length > 0 && (
-          <div className="recent-strip" aria-label="Recent deliveries">
-            {recentBalls.map((ball) => {
-              const badge = formatBallBadge(ball);
-              return (
-                <span
-                  key={ball.seq}
-                  className={`ball-pill pill-${badge.tone}`}
-                  title={`Seq #${ball.seq} — ${describeBall(ball)}`}
-                >
-                  {badge.label}
-                </span>
-              );
-            })}
+          <div className="mms-right">
+            <span className="mms-score">
+              {sc.current.runs}/{sc.current.wickets}
+            </span>
+            <span className="mms-overs">({sc.current.overs})</span>
           </div>
-        )}
+        </div>
+      )}
 
-        {user?.role === 'admin' && (
-          <div className="admin-sim-area">
-            {simError && (
-              <div className="alert alert-error" role="alert">
-                {simError}
+      {/* Visually hidden live ball announcer for screen readers */}
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {latestBall
+          ? `Over ${latestBall.over}.${latestBall.ballInOver}, ${latestBall.bowler} to ${latestBall.batter}: ${describeBall(latestBall)}`
+          : ''}
+      </div>
+
+      {/* Slide-in Drawer (tablet & phone) */}
+      {drawerOpen && (
+        <div
+          className="drawer-backdrop"
+          onClick={() => setDrawerOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+      <aside
+        id="sidebar-drawer"
+        className={`sidebar-drawer ${drawerOpen ? 'sidebar-drawer-open' : ''}`}
+        aria-label="Match info and leaderboard drawer"
+      >
+        <div className="drawer-header">
+          <span className="drawer-title">Match Info &amp; Board</span>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close drawer"
+            onClick={() => setDrawerOpen(false)}
+          >
+            <IconClose size={20} />
+          </button>
+        </div>
+        <div className="drawer-body">
+          <MatchInfoCard match={match} sc={sc} displayLastSeq={displayLastSeq} />
+          <LeaderboardCard
+            leaderboard={leaderboard}
+            loading={lbLoading}
+            currentUserId={user?.id}
+          />
+        </div>
+      </aside>
+
+      {/* Main 3-Column Dashboard Grid */}
+      <div className="dashboard-grid" data-tab={mobileTab}>
+        {/* Left Column (Desktop >= 1024px) */}
+        <aside className="col col-left" aria-label="Match info and leaderboard">
+          {loading ? (
+            <>
+              <ScoreboardSkeleton />
+              <div className="panel-card">
+                <div className="skel skel-line skel-short" />
               </div>
-            )}
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={handleSimulateBall}
-              disabled={simulating}
-            >
-              {simulating ? 'Bowling…' : 'Bowl next ball (Admin)'}
-            </button>
-          </div>
-        )}
-      </section>
+            </>
+          ) : (
+            <>
+              <MatchInfoCard match={match} sc={sc} displayLastSeq={displayLastSeq} />
+              <LeaderboardCard
+                leaderboard={leaderboard}
+                loading={lbLoading}
+                currentUserId={user?.id}
+              />
+            </>
+          )}
+        </aside>
 
-      <AskMatchCard matchId={match.id} />
+        {/* Centre Column (Main focus: Scoreboard + Ball-by-ball feed) */}
+        <main
+          id="main-content"
+          className="col col-center"
+          tabIndex={-1}
+          data-mobile-active={mobileTab === 'live' ? 'true' : 'false'}
+        >
+          {loading ? (
+            <>
+              <ScoreboardSkeleton />
+              <FeedSkeleton />
+            </>
+          ) : error && !match ? (
+            <section className="panel-card error-state-card" role="alert">
+              <h1 className="panel-title-lg">Unable to load match</h1>
+              <p className="pred-subtitle">{error}</p>
+              <button type="button" className="btn btn-primary" onClick={loadMatchMetadata}>
+                Retry
+              </button>
+            </section>
+          ) : !match || !sc ? (
+            <section className="panel-card">
+              <h1 className="panel-title-lg">No live matches yet</h1>
+              <p className="pred-subtitle">Check back soon when the demo match starts.</p>
+            </section>
+          ) : (
+            <>
+              {!user && (
+                <div className="inline-alert alert-info guest-banner">
+                  <span>Log in for live WebSocket updates, predictions, and chat.</span>
+                  <button type="button" className="btn btn-primary btn-xs" onClick={onOpenLogin}>
+                    Log in
+                  </button>
+                </div>
+              )}
 
-      <PredictionCard
-        matchId={match.id}
-        cycle={sc.cycle}
-        targetInnings={predictionTarget.targetInnings}
-        targetOver={predictionTarget.targetOver}
-        isLockedByMatch={predictionTarget.isLockedByMatch}
-        existingPrediction={existingPrediction}
-        lastScoredPrediction={lastScoredPrediction}
-        user={user}
-        onPredictionSaved={handlePredictionSaved}
-        onOpenLogin={onOpenLogin}
-      />
-
-      <LeaderboardCard
-        leaderboard={leaderboard}
-        loading={lbLoading}
-        currentUserId={user?.id}
-      />
-
-      <ChatPanel
-        matchId={match.id}
-        messages={chatMessages}
-        loading={chatLoading}
-        user={user}
-        onMessageSent={mergeChatMessage}
-        onOpenLogin={onOpenLogin}
-      />
-
-      <section className="card feed-card" aria-labelledby="feed-heading">
-        <div className="feed-header">
-          <h2 id="feed-heading" className="section-title">
-            Ball-by-ball feed
-          </h2>
-          <span className="poll-note">
-            {wsState === 'connected'
-              ? 'WebSocket live'
-              : wsState === 'reconnecting'
-              ? 'Reconnecting…'
-              : 'Log in for live'}
-          </span>
-        </div>
-
-        {feedBalls.length === 0 ? (
-          <div className="empty-state">
-            <p>
-              {user
-                ? 'No balls bowled yet. Waiting for the first delivery…'
-                : 'Log in to stream every ball in real time.'}
-            </p>
-          </div>
-        ) : (
-          <ol className="ball-feed">
-            {feedBalls.map((ball) => {
-              const badge = formatBallBadge(ball);
-              return (
-                <li key={ball.seq} className="ball-row">
-                  <div className="ball-meta">
-                    <span className="ball-over">
-                      {ball.over}.{ball.ballInOver}
+              {/* Large Scoreboard Card */}
+              <section className="panel-card scoreboard-card" aria-label="Live scoreboard">
+                <div className="scoreboard-top">
+                  <div className="scoreboard-identity">
+                    <span className="live-badge">
+                      <span className="live-pulse-dot" aria-hidden="true" />
+                      LIVE
                     </span>
-                    <span className="ball-seq">#{ball.seq}</span>
+                    <span className="cycle-tag">
+                      Cycle {sc.cycle} · Innings {sc.innings}
+                    </span>
+                  </div>
+                  <span className="meta-chip">{match.oversPerInnings} overs</span>
+                </div>
+
+                <h1 className="match-title">{match.title}</h1>
+                <p className="match-teams">
+                  <strong>{battingTeam}</strong> batting vs {bowlingTeam}
+                </p>
+
+                <div className="score-hero">
+                  <div className="score-main">
+                    <span className="score-value">
+                      {sc.current.runs}/{sc.current.wickets}
+                    </span>
+                    <span className="score-overs">({sc.current.overs} ov)</span>
                   </div>
 
-                  <span className={`ball-pill pill-${badge.tone}`}>{badge.label}</span>
+                  <div className="score-stats">
+                    <div className="stat-box">
+                      <span className="stat-label">Run Rate</span>
+                      <span className="stat-val">{sc.current.runRate.toFixed(2)}</span>
+                    </div>
+                    <div className="stat-box">
+                      <span className="stat-label">
+                        {sc.innings === 2 ? 'Target' : 'Seq'}
+                      </span>
+                      <span className="stat-val">
+                        {sc.innings === 2 && sc.target ? sc.target : `#${displayLastSeq}`}
+                      </span>
+                    </div>
+                  </div>
+                </div>
 
-                  <div className="ball-detail">
-                    <div className="ball-players">
-                      <strong>{ball.bowler}</strong> to <strong>{ball.batter}</strong>
-                    </div>
-                    <div className="ball-desc">
-                      {describeBall(ball)}
-                      {ball.cycle !== sc.cycle ? ` · Cycle ${ball.cycle}` : ''}
-                    </div>
-                    {ball.commentary && (
-                      <div className="ball-commentary">{ball.commentary}</div>
+                {sc.innings === 2 && (
+                  <p className="innings-note">
+                    1st innings: {match.teamA} {sc.innings1.runs}/{sc.innings1.wickets} ({sc.innings1.overs})
+                  </p>
+                )}
+
+                {recentBalls.length > 0 && (
+                  <div className="recent-strip" aria-label="Recent deliveries">
+                    <span className="recent-label">Recent</span>
+                    {recentBalls.map((ball) => {
+                      const badge = formatBallBadge(ball);
+                      return (
+                        <span
+                          key={ball.seq}
+                          className={`ball-pill pill-${badge.tone}`}
+                          title={`Seq #${ball.seq} — ${describeBall(ball)}`}
+                        >
+                          {badge.label}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {user?.role === 'admin' && (
+                  <div className="admin-sim-area">
+                    {simError && (
+                      <div className="inline-alert alert-error" role="alert">
+                        {simError}
+                      </div>
                     )}
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={handleSimulateBall}
+                      disabled={simulating}
+                    >
+                      {simulating ? 'Bowling…' : 'Bowl next ball (Admin)'}
+                    </button>
                   </div>
-                </li>
-              );
-            })}
-          </ol>
-        )}
-      </section>
+                )}
+              </section>
+
+              {/* Ball-by-ball Feed Card */}
+              <section className="panel-card feed-card" aria-labelledby="feed-heading">
+                <div className="panel-header">
+                  <h2 id="feed-heading" className="panel-title">
+                    Ball-by-ball Feed
+                  </h2>
+                  <span className="meta-chip">
+                    {wsState === 'connected'
+                      ? 'WebSocket live'
+                      : wsState === 'reconnecting'
+                      ? 'Reconnecting…'
+                      : `${feedBalls.length} balls`}
+                  </span>
+                </div>
+
+                {feedBalls.length === 0 ? (
+                  <div className="empty-state">
+                    <p>
+                      {user
+                        ? 'No balls bowled yet — waiting for the first delivery.'
+                        : 'Log in to stream every ball in real time.'}
+                    </p>
+                  </div>
+                ) : (
+                  <ol className="ball-feed">
+                    {feedBalls.map((ball) => {
+                      const badge = formatBallBadge(ball);
+                      const isNew = ball.seq === newestBallSeq;
+                      return (
+                        <li
+                          key={ball.seq}
+                          className={`ball-row ${isNew ? 'ball-row-new' : ''}`}
+                        >
+                          <div className="ball-meta">
+                            <span className="ball-over">
+                              {ball.over}.{ball.ballInOver}
+                            </span>
+                            <span className="ball-seq">#{ball.seq}</span>
+                          </div>
+
+                          <span className={`ball-pill pill-${badge.tone}`}>{badge.label}</span>
+
+                          <div className="ball-detail">
+                            <div className="ball-players">
+                              <strong>{ball.bowler}</strong> to <strong>{ball.batter}</strong>
+                            </div>
+                            <div className="ball-desc">
+                              {describeBall(ball)}
+                              {ball.cycle !== sc.cycle ? ` · Cycle ${ball.cycle}` : ''}
+                            </div>
+                            {ball.commentary && (
+                              <div className="ball-commentary">{ball.commentary}</div>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+              </section>
+            </>
+          )}
+        </main>
+
+        {/* Right Column (Predict + Chat + Ask) */}
+        <aside className="col col-right" aria-label="Predictions, fan chat, and ask the match">
+          {match && sc ? (
+            <>
+              <div
+                className="right-slot right-slot-predict"
+                data-mobile-active={mobileTab === 'predict' ? 'true' : 'false'}
+              >
+                <PredictionCard
+                  matchId={match.id}
+                  cycle={sc.cycle}
+                  targetInnings={predictionTarget.targetInnings}
+                  targetOver={predictionTarget.targetOver}
+                  ballsToLock={predictionTarget.ballsToLock}
+                  isLockedByMatch={predictionTarget.isLockedByMatch}
+                  existingPrediction={existingPrediction}
+                  lastScoredPrediction={lastScoredPrediction}
+                  user={user}
+                  onPredictionSaved={handlePredictionSaved}
+                  onOpenLogin={onOpenLogin}
+                />
+              </div>
+
+              <div
+                className="right-slot right-slot-chat"
+                data-mobile-active={mobileTab === 'chat' ? 'true' : 'false'}
+              >
+                <ChatPanel
+                  matchId={match.id}
+                  messages={chatMessages}
+                  loading={chatLoading}
+                  user={user}
+                  onMessageSent={mergeChatMessage}
+                  onOpenLogin={onOpenLogin}
+                />
+              </div>
+
+              <div
+                className="right-slot right-slot-ask"
+                data-mobile-active={mobileTab === 'ask' ? 'true' : 'false'}
+              >
+                <AskMatchCard matchId={match.id} />
+              </div>
+
+              {/* Phone-only Board tab panel */}
+              <div
+                className="right-slot mobile-only-board"
+                data-mobile-active={mobileTab === 'board' ? 'true' : 'false'}
+              >
+                <LeaderboardCard
+                  leaderboard={leaderboard}
+                  loading={lbLoading}
+                  currentUserId={user?.id}
+                />
+              </div>
+            </>
+          ) : loading ? (
+            <FeedSkeleton />
+          ) : null}
+        </aside>
+      </div>
+
+      {/* Phone-only Bottom Tab Bar */}
+      <nav className="bottom-tabs" aria-label="Match sections">
+        {MOBILE_TABS.map(({ id, label, Icon }) => {
+          const active = mobileTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              className={`bottom-tab ${active ? 'bottom-tab-active' : ''}`}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => setMobileTab(id)}
+            >
+              <Icon size={20} />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 }

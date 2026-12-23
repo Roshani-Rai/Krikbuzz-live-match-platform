@@ -97,81 +97,87 @@ export default function App() {
     navigate('match');
   }
 
-  return (
-    <div className="app-shell">
-      <a href="#main-content" className="skip-link">
-        Skip to main content
-      </a>
-      <header className="top-bar">
-        <a
-          href="/"
-          className="brand"
-          onClick={(e) => {
-            e.preventDefault();
-            navigate('match');
-          }}
-        >
+  if (booting) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Krikbuzz Live</span>
-        </a>
-
-        <nav className="top-nav" aria-label="Main navigation">
-          {user ? (
-            <>
-              <button
-                type="button"
-                className={`nav-btn ${route === 'match' ? 'nav-btn-active' : ''}`}
-                onClick={() => navigate('match')}
-              >
-                Live
-              </button>
-              <button
-                type="button"
-                className={`nav-btn ${route === 'account' ? 'nav-btn-active' : ''}`}
-                onClick={() => navigate('account')}
-              >
-                Account
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className="nav-btn nav-btn-active"
-              onClick={() => navigate(route === 'login' ? 'match' : 'login')}
-            >
-              {route === 'login' ? 'Live' : 'Log in'}
-            </button>
-          )}
-        </nav>
-      </header>
-
-      <main id="main-content" className="main-content" tabIndex={-1}>
-        {bootError && (
-          <div className="alert alert-error" role="alert">
-            {bootError}
-          </div>
-        )}
-
-        {booting ? (
-          <section className="card" aria-busy="true" aria-live="polite">
-            <p className="loading-text">Loading…</p>
+        </div>
+        <main className="auth-main" aria-busy="true" aria-live="polite">
+          <section className="card">
+            <div className="skel skel-title" />
+            <div className="skel skel-line" />
+            <div className="skel skel-box" style={{ marginTop: 16 }} />
           </section>
-        ) : route === 'account' && user ? (
-          <HomePage user={user} onLogout={handleLogout} />
-        ) : route === 'signup' && !user ? (
-          <SignupPage
-            onSuccess={handleAuthSuccess}
-            onSwitchToLogin={() => navigate('login')}
-          />
-        ) : route === 'login' && !user ? (
-          <LoginPage
-            onSuccess={handleAuthSuccess}
-            onSwitchToSignup={() => navigate('signup')}
-          />
-        ) : (
-          <MatchPage user={user} onOpenLogin={() => navigate('login')} />
-        )}
-      </main>
-    </div>
+        </main>
+      </div>
+    );
+  }
+
+  const isAuthScreen =
+    (route === 'login' && !user) ||
+    (route === 'signup' && !user) ||
+    (route === 'account' && user);
+
+  if (isAuthScreen) {
+    return (
+      <div className="auth-shell">
+        <a href="#auth-main" className="skip-link">
+          Skip to main content
+        </a>
+        <header className="auth-topbar">
+          <a
+            href="/"
+            className="brand"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate('match');
+            }}
+          >
+            <span className="brand-dot" aria-hidden="true" />
+            <span className="brand-name">Krikbuzz Live</span>
+          </a>
+          <button
+            type="button"
+            className="nav-btn"
+            onClick={() => navigate('match')}
+          >
+            Back to Live
+          </button>
+        </header>
+
+        <main id="auth-main" className="auth-main" tabIndex={-1}>
+          {bootError && (
+            <div className="inline-alert alert-error" role="alert">
+              {bootError}
+            </div>
+          )}
+          {route === 'account' && user ? (
+            <HomePage user={user} onLogout={handleLogout} />
+          ) : route === 'signup' ? (
+            <SignupPage
+              onSuccess={handleAuthSuccess}
+              onSwitchToLogin={() => navigate('login')}
+            />
+          ) : (
+            <LoginPage
+              onSuccess={handleAuthSuccess}
+              onSwitchToSignup={() => navigate('signup')}
+            />
+          )}
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <MatchPage
+      user={user}
+      bootError={bootError}
+      onOpenLogin={() => navigate('login')}
+      onOpenAccount={() => navigate('account')}
+      onLogout={handleLogout}
+    />
   );
 }

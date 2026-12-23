@@ -2,12 +2,12 @@ import { useState } from 'react';
 import { askMatchApi } from '../auth/api.js';
 
 const SUGGESTIONS = [
-  'Who is the top scorer?',
-  'What are the total runs?',
-  'How many wickets?',
-  'What is the run rate?',
-  'What happened in the last over?',
-  'Who is the best bowler?',
+  'Top scorer?',
+  'Total runs?',
+  'Wickets?',
+  'Run rate?',
+  'Last over?',
+  'Best bowler?',
 ];
 
 export default function AskMatchCard({ matchId }) {
@@ -32,7 +32,7 @@ export default function AskMatchCard({ matchId }) {
       const data = await askMatchApi(matchId, trimmed);
       setAnswer(data.answer || '');
     } catch (err) {
-      setError(err.message || 'Could not answer that question right now.');
+      setError(err.message || 'Could not answer right now.');
     } finally {
       setLoading(false);
     }
@@ -44,30 +44,30 @@ export default function AskMatchCard({ matchId }) {
   }
 
   return (
-    <section className="card ask-card" aria-labelledby="ask-heading">
-      <div className="feed-header">
-        <h2 id="ask-heading" className="section-title">
+    <section className="panel-card ask-card" aria-labelledby="ask-heading">
+      <div className="panel-header">
+        <h2 id="ask-heading" className="panel-title">
           Ask the Match
         </h2>
-        <span className="poll-note">Verified DB stats only</span>
+        <span className="meta-chip">Verified stats</span>
       </div>
 
       <form onSubmit={handleSubmit} className="chat-form" noValidate aria-busy={loading}>
         <label htmlFor="ask-input" className="sr-only">
           Ask a question about the match
         </label>
-        <div className="chat-input-row">
+        <div className="input-row">
           <input
             id="ask-input"
             type="text"
-            className="chat-input"
-            placeholder="e.g. Who is the top scorer?"
+            className="text-input"
+            placeholder="Who is the top scorer?"
             maxLength={300}
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             disabled={loading}
           />
-          <button type="submit" className="btn btn-primary chat-send-btn" disabled={loading}>
+          <button type="submit" className="btn btn-primary btn-ask-submit" disabled={loading}>
             {loading ? '…' : 'Ask'}
           </button>
         </div>
@@ -91,7 +91,7 @@ export default function AskMatchCard({ matchId }) {
       </div>
 
       {error && (
-        <div className="alert alert-error ask-result" role="alert">
+        <div className="inline-alert alert-error ask-result" role="alert">
           {error}
         </div>
       )}

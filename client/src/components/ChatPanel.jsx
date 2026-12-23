@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { postChatMessageApi } from '../auth/api.js';
+import { ChatSkeleton } from './Skeletons.jsx';
+import { IconSend } from './Icons.jsx';
 
 const MAX_LENGTH = 200;
 
@@ -72,22 +74,22 @@ export default function ChatPanel({
       if (data.message) {
         onMessageSent(data.message);
       }
-      showStatus({ type: 'sent', text: 'Message sent!' });
+      showStatus({ type: 'sent', text: 'Sent' });
     } catch (err) {
       if (err.status === 422) {
         showStatus({
           type: 'blocked',
-          text: `Blocked by moderation: ${err.message}`,
+          text: `Blocked: ${err.message}`,
         });
       } else if (err.status === 429) {
         showStatus({
           type: 'blocked',
-          text: 'Slow down! You can send up to 5 messages every 10 seconds.',
+          text: 'Slow down — max 5 messages per 10s.',
         });
       } else {
         showStatus({
           type: 'error',
-          text: err.message || 'Could not send your message. Please try again.',
+          text: err.message || 'Could not send message. Try again.',
         });
       }
     } finally {
@@ -96,87 +98,96 @@ export default function ChatPanel({
   }
 
   return (
-    <section className="card chat-card" aria-labelledby="chat-heading">
-      <div className="feed-header">
-        <h2 id="chat-heading" className="section-title">
+    <section className="panel-card chat-card" aria-labelledby="chat-heading">
+      <div className="panel-header">
+        <h2 id="chat-heading" className="panel-title">
           Fan Chat
         </h2>
-        <span className="poll-note">Last 50 · Moderated</span>
+        <span className="meta-chip">Moderated</span>
       </div>
 
-      {loading ? (
-        <p className="loading-text">Loading chat…</p>
-      ) : messages.length === 0 ? (
-        <div className="empty-state chat-empty">
-          <p>No messages yet. Be the first fan to cheer!</p>
-        </div>
-      ) : (
-        <ol className="chat-list" ref={listRef} aria-live="polite">
-          {messages.map((msg) => {
-            const isMine = user && msg.userId === user.id;
-            return (
-              <li key={msg.id} className={`chat-bubble ${isMine ? 'chat-bubble-mine' : ''}`}>
-                <div className="chat-bubble-header">
-                  <span className="chat-author">
-                    {msg.userName} {isMine ? <span className="you-tag">(You)</span> : null}
-                  </span>
-                  <span className="chat-time">{formatTime(msg.createdAt)}</span>
-                </div>
-                <p className="chat-text">{msg.text}</p>
-              </li>
-            );
-          })}
-        </ol>
-      )}
-
-      {status && (
-        <div
-          className={`alert chat-status ${
-            status.type === 'sent'
-              ? 'alert-success'
-              : status.type === 'blocked'
-              ? 'alert-warning'
-              : 'alert-error'
-          }`}
-          role={status.type === 'sent' ? 'status' : 'alert'}
-        >
-          {status.text}
-        </div>
-      )}
-
-      {user ? (
-        <form onSubmit={handleSubmit} className="chat-form" noValidate aria-busy={sending}>
-          <label htmlFor="chat-input" className="sr-only">
-            Chat message
-          </label>
-          <div className="chat-input-row">
-            <input
-              id="chat-input"
-              type="text"
-              className="chat-input"
-              placeholder="Say something about the match…"
-              maxLength={MAX_LENGTH}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              disabled={sending}
-              autoComplete="off"
-            />
-            <button type="submit" className="btn btn-primary chat-send-btn" disabled={sending}>
-              {sending ? '…' : 'Send'}
-            </button>
+      <div className="chat-scroll" ref={listRef} aria-live="polite" aria-relevant="additions">
+        {loading ? (
+          <ChatSkeleton />
+        ) : messages.length === 0 ? (
+          <div className="empty-state chat-empty">
+            <p>No messages yet, say hi</p>
           </div>
-          <div className="chat-counter">
-            <span>Max 5 msgs / 10s</span>
-            <span>
-              {text.length}/{MAX_LENGTH}
-            </span>
+        ) : (
+          <ol className="chat-list">
+            {messages.map((msg) => {
+              const isMine = user && msg.userId === user.id;
+              return (
+                <li key={msg.id} className={`chat-bubble ${isMine ? 'chat-bubble-mine' : ''}`}>
+                  <div className="chat-bubble-header">
+                    <span className="chat-author">
+                      {msg.userName} {isMine ? <span className="you-tag">You</span> : null}
+                    </span>
+                    <span className="chat-time">{formatTime(msg.createdAt)}</span>
+                  </div>
+                  <p className="chat-text">{msg.text}</p>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
+
+      <div className="chat-footer">
+        {status && (
+          <div
+            className={`inline-alert chat-status ${
+              status.type === 'sent'
+                ? 'alert-success'
+                : status.type === 'blocked'
+                ? 'alert-warning'
+                : 'alert-error'
+            }`}
+            role={status.type === 'sent' ? 'status' : 'alert'}
+          >
+            {status.text}
           </div>
-        </form>
-      ) : (
-        <button type="button" className="btn btn-secondary btn-compact-full" onClick={onOpenLogin}>
-          Log in to join fan chat
-        </button>
-      )}
+        )}
+
+        {user ? (
+          <form onSubmit={handleSubmit} className="chat-form" noValidate aria-busy={sending}>
+            <label htmlFor="chat-input" className="sr-only">
+              Chat message
+            </label>
+            <div className="input-row">
+              <input
+                id="chat-input"
+                type="text"
+                className="text-input"
+                placeholder="Say something…"
+                maxLength={MAX_LENGTH}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                disabled={sending}
+                autoComplete="off"
+              />
+              <button
+                type="submit"
+                className="btn btn-primary btn-icon-send"
+                disabled={sending}
+                aria-label="Send chat message"
+              >
+                <IconSend size={17} />
+              </button>
+            </div>
+            <div className="input-meta">
+              <span>5 msgs / 10s</span>
+              <span>
+                {text.length}/{MAX_LENGTH}
+              </span>
+            </div>
+          </form>
+        ) : (
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenLogin}>
+            Log in to join fan chat
+          </button>
+        )}
+      </div>
     </section>
   );
 }

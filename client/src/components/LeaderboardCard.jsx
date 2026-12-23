@@ -1,48 +1,56 @@
+import { LeaderboardSkeleton } from './Skeletons.jsx';
+
 export default function LeaderboardCard({ leaderboard = [], loading, currentUserId }) {
+  const topTen = leaderboard.slice(0, 10);
+
   return (
-    <section className="card leaderboard-card" aria-labelledby="leaderboard-heading">
-      <div className="feed-header">
-        <h2 id="leaderboard-heading" className="section-title">
-          Live Leaderboard
+    <section className="panel-card leaderboard-card" aria-labelledby="leaderboard-heading">
+      <div className="panel-header">
+        <h2 id="leaderboard-heading" className="panel-title">
+          Leaderboard
         </h2>
-        <span className="poll-note">Updated live</span>
+        <span className="meta-chip">Top 10</span>
       </div>
 
       {loading ? (
-        <p className="loading-text">Loading leaderboard…</p>
-      ) : leaderboard.length === 0 ? (
+        <LeaderboardSkeleton />
+      ) : topTen.length === 0 ? (
         <div className="empty-state">
-          <p>No scores yet. Predict the next over to get on the board!</p>
+          <p>No scores yet — predict an over to climb the board.</p>
         </div>
       ) : (
         <ol className="leaderboard-list">
-          {leaderboard.map((entry) => {
+          {topTen.map((entry) => {
             const isMe = currentUserId && entry.userId === currentUserId;
             const rankLabel =
               entry.rank === 1
-                ? '1st'
+                ? '1'
                 : entry.rank === 2
-                ? '2nd'
+                ? '2'
                 : entry.rank === 3
-                ? '3rd'
-                : `#${entry.rank}`;
+                ? '3'
+                : String(entry.rank);
             return (
               <li
                 key={entry.userId}
                 className={`leaderboard-row ${isMe ? 'leaderboard-row-me' : ''}`}
+                aria-current={isMe ? 'true' : undefined}
               >
-                <span className={`rank-pill rank-${entry.rank <= 3 ? entry.rank : 'other'}`}>
+                <span
+                  className={`rank-pill rank-${entry.rank <= 3 ? entry.rank : 'other'}`}
+                  aria-label={`Rank ${entry.rank}`}
+                >
                   {rankLabel}
                 </span>
                 <div className="lb-user">
                   <span className="lb-name">
-                    {entry.name} {isMe ? <span className="you-tag">(You)</span> : null}
+                    {entry.name} {isMe ? <span className="you-tag">You</span> : null}
                   </span>
                   <span className="lb-meta">
                     {entry.correctCount} exact · {entry.adjacentCount} close
                   </span>
                 </div>
-                <span className="lb-points">{entry.points} pts</span>
+                <span className="lb-points">{entry.points}</span>
               </li>
             );
           })}
