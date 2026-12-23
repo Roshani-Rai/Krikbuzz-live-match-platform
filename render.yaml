@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: node
+    plan: free
+    buildCommand: npm --prefix server install --omit=dev && npm --prefix client install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false

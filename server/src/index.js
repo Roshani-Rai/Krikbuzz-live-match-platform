@@ -35,6 +35,7 @@ async function start() {
       ChatMessage.syncIndexes(),
     ]);
     await ensureDemoMatch();
+    console.log('Database indexes synced and demo match ready.');
   } catch (err) {
     console.error(`Startup failed: ${err.message}`);
     process.exit(1);

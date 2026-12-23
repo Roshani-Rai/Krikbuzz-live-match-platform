@@ -99,6 +99,9 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
       <header className="top-bar">
         <a
           href="/"
@@ -142,7 +145,7 @@ export default function App() {
         </nav>
       </header>
 
-      <main className="main-content">
+      <main id="main-content" className="main-content" tabIndex={-1}>
         {bootError && (
           <div className="alert alert-error" role="alert">
             {bootError}
