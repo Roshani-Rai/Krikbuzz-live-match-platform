@@ -11,6 +11,7 @@ import { User } from './models/User.js';
 import { Prediction } from './models/Prediction.js';
 import { OverResult } from './models/OverResult.js';
 import { LeaderboardScore } from './models/LeaderboardScore.js';
+import { ChatMessage } from './models/ChatMessage.js';
 import { ensureDemoMatch, startDemoSimulator } from './services/simulator.js';
 import { attachWebSocketHub } from './ws/hub.js';
 
@@ -31,6 +32,7 @@ async function start() {
       Prediction.syncIndexes(),
       OverResult.syncIndexes(),
       LeaderboardScore.syncIndexes(),
+      ChatMessage.syncIndexes(),
     ]);
     await ensureDemoMatch();
   } catch (err) {

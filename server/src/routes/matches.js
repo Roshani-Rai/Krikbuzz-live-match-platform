@@ -8,6 +8,7 @@ import {
   getLeaderboard,
   getUserPredictions,
 } from '../services/predictionService.js';
+import { getRecentChatMessages, postChatMessage } from '../services/chatService.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
 
 const router = Router();
@@ -115,6 +116,38 @@ router.get('/:id/leaderboard', async (req, res, next) => {
     const leaderboard = await getLeaderboard(matchId);
     return res.status(200).json({ matchId, leaderboard });
   } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:id/chat', async (req, res, next) => {
+  try {
+    const messages = await getRecentChatMessages(req.params.id);
+    return res.status(200).json({ messages });
+  } catch (err) {
+    if (err && err.status) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    return next(err);
+  }
+});
+
+router.post('/:id/chat', requireAuth, async (req, res, next) => {
+  try {
+    const { text } = req.body || {};
+    const message = await postChatMessage({
+      matchId: req.params.id,
+      user: req.user,
+      text,
+    });
+    return res.status(201).json({ message });
+  } catch (err) {
+    if (err && err.status) {
+      if (err.status === 429 && err.retryAfterSeconds) {
+        res.set('Retry-After', String(err.retryAfterSeconds));
+      }
+      return res.status(err.status).json({ error: err.message });
+    }
     return next(err);
   }
 });

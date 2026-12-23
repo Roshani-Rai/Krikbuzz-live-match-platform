@@ -95,3 +95,15 @@ export function getMyPredictionsApi(matchId) {
 export function getLeaderboardApi(matchId) {
   return request(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`);
 }
+
+export function getChatMessagesApi(matchId) {
+  return request(`/api/matches/${encodeURIComponent(matchId)}/chat`);
+}
+
+export function postChatMessageApi(matchId, text) {
+  return request(`/api/matches/${encodeURIComponent(matchId)}/chat`, {
+    method: 'POST',
+    auth: true,
+    body: { text },
+  });
+}

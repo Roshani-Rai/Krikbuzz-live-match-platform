@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  getChatMessagesApi,
   getLeaderboardApi,
   getMatchesApi,
   getMyPredictionsApi,
@@ -9,6 +10,7 @@ import { getToken } from '../auth/storage.js';
 import { computeLiveScorecards } from '../utils/scorecard.js';
 import PredictionCard from '../components/PredictionCard.jsx';
 import LeaderboardCard from '../components/LeaderboardCard.jsx';
+import ChatPanel from '../components/ChatPanel.jsx';
 
 const BASE_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 10000;
@@ -39,6 +41,8 @@ export default function MatchPage({ user, onOpenLogin }) {
   const [balls, setBalls] = useState([]);
   const [leaderboard, setLeaderboard] = useState([]);
   const [lbLoading, setLbLoading] = useState(true);
+  const [chatMessages, setChatMessages] = useState([]);
+  const [chatLoading, setChatLoading] = useState(true);
   const [myPredictions, setMyPredictions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -67,6 +71,14 @@ export default function MatchPage({ user, onOpenLogin }) {
     });
   }, []);
 
+  const mergeChatMessage = useCallback((incoming) => {
+    if (!incoming || !incoming.id) return;
+    setChatMessages((prev) => {
+      if (prev.some((m) => m.id === incoming.id)) return prev;
+      return [...prev, incoming].slice(-50);
+    });
+  }, []);
+
   const loadMatchMetadata = useCallback(async () => {
     try {
       const matchesData = await getMatchesApi();
@@ -76,20 +88,26 @@ export default function MatchPage({ user, onOpenLogin }) {
       setError('');
 
       if (activeMatch) {
-        try {
-          const lbData = await getLeaderboardApi(activeMatch.id);
-          setLeaderboard(lbData.leaderboard || []);
-        } catch {
-          // Non-fatal: leaderboard updates live over WebSocket.
-        } finally {
-          setLbLoading(false);
+        const [lbResult, chatResult] = await Promise.allSettled([
+          getLeaderboardApi(activeMatch.id),
+          getChatMessagesApi(activeMatch.id),
+        ]);
+        if (lbResult.status === 'fulfilled') {
+          setLeaderboard(lbResult.value.leaderboard || []);
         }
+        if (chatResult.status === 'fulfilled') {
+          setChatMessages(chatResult.value.messages || []);
+        }
+        setLbLoading(false);
+        setChatLoading(false);
       } else {
         setLbLoading(false);
+        setChatLoading(false);
       }
     } catch (err) {
       setError(err.message || 'Unable to load live match data.');
       setLbLoading(false);
+      setChatLoading(false);
     } finally {
       setLoading(false);
     }
@@ -174,6 +192,15 @@ export default function MatchPage({ user, onOpenLogin }) {
             setLeaderboard(msg.leaderboard);
             setLbLoading(false);
             refreshMyPredictions(matchId);
+          } else if (msg.type === 'chat' && msg.id) {
+            mergeChatMessage({
+              id: msg.id,
+              matchId: msg.matchId,
+              userId: msg.userId,
+              userName: msg.userName,
+              text: msg.text,
+              createdAt: msg.createdAt,
+            });
           }
         } catch {
           // Ignore malformed frames.
@@ -209,7 +236,7 @@ export default function MatchPage({ user, onOpenLogin }) {
         wsRef.current = null;
       }
     };
-  }, [match?.id, user, mergeBalls, refreshMyPredictions]);
+  }, [match?.id, user, mergeBalls, mergeChatMessage, refreshMyPredictions]);
 
   async function handleSimulateBall() {
     if (!match) return;
@@ -451,6 +478,15 @@ export default function MatchPage({ user, onOpenLogin }) {
         leaderboard={leaderboard}
         loading={lbLoading}
         currentUserId={user?.id}
+      />
+
+      <ChatPanel
+        matchId={match.id}
+        messages={chatMessages}
+        loading={chatLoading}
+        user={user}
+        onMessageSent={mergeChatMessage}
+        onOpenLogin={onOpenLogin}
       />
 
       <section className="card feed-card" aria-labelledby="feed-heading">
