@@ -62,6 +62,10 @@ const ballSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    commentary: {
+      type: String,
+      default: null,
+    },
     createdAt: {
       type: Date,
       default: Date.now,
@@ -93,6 +97,7 @@ export function toPublicBall(ball) {
     wicket: ball.wicket,
     batter: ball.batter,
     bowler: ball.bowler,
+    commentary: ball.commentary || null,
     createdAt: ball.createdAt,
   };
 }

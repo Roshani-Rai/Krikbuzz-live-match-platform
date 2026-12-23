@@ -11,6 +11,7 @@ import { computeLiveScorecards } from '../utils/scorecard.js';
 import PredictionCard from '../components/PredictionCard.jsx';
 import LeaderboardCard from '../components/LeaderboardCard.jsx';
 import ChatPanel from '../components/ChatPanel.jsx';
+import AskMatchCard from '../components/AskMatchCard.jsx';
 
 const BASE_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 10000;
@@ -192,6 +193,12 @@ export default function MatchPage({ user, onOpenLogin }) {
             setLeaderboard(msg.leaderboard);
             setLbLoading(false);
             refreshMyPredictions(matchId);
+          } else if (msg.type === 'commentary' && typeof msg.seq === 'number' && msg.text) {
+            setBalls((prev) =>
+              prev.map((ball) =>
+                ball.seq === msg.seq ? { ...ball, commentary: msg.text } : ball
+              )
+            );
           } else if (msg.type === 'chat' && msg.id) {
             mergeChatMessage({
               id: msg.id,
@@ -461,6 +468,8 @@ export default function MatchPage({ user, onOpenLogin }) {
         )}
       </section>
 
+      <AskMatchCard matchId={match.id} />
+
       <PredictionCard
         matchId={match.id}
         cycle={sc.cycle}
@@ -534,6 +543,9 @@ export default function MatchPage({ user, onOpenLogin }) {
                       {describeBall(ball)}
                       {ball.cycle !== sc.cycle ? ` · Cycle ${ball.cycle}` : ''}
                     </div>
+                    {ball.commentary && (
+                      <div className="ball-commentary">{ball.commentary}</div>
+                    )}
                   </div>
                 </li>
               );

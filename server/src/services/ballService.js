@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { Match } from '../models/Match.js';
 import { Ball, toPublicBall } from '../models/Ball.js';
+import { scheduleBallCommentary } from './commentaryService.js';
 
 const EXTRA_TYPES = new Set(['none', 'wide', 'no-ball', 'bye']);
 
@@ -86,6 +87,8 @@ export async function recordBall(matchId, input) {
 
   const publicBall = toPublicBall(ball);
   ballEvents.emit('ball', publicBall);
+  // Generate 1-line commentary strictly in the background after saving & broadcasting the ball.
+  scheduleBallCommentary(publicBall);
 
   return {
     ball: publicBall,

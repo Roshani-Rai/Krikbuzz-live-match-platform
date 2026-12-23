@@ -7,6 +7,7 @@ import { Ball, toPublicBall } from '../models/Ball.js';
 import { ballEvents } from '../services/ballService.js';
 import { predictionEvents } from '../services/predictionService.js';
 import { chatEvents } from '../services/chatService.js';
+import { commentaryEvents } from '../services/commentaryService.js';
 
 export function formatBallMessage(ball) {
   return {
@@ -255,12 +256,22 @@ export function attachWebSocketHub(
     });
   }
 
+  function broadcastCommentary({ matchId, seq, text }) {
+    broadcastMatchEvent(matchId, {
+      type: 'commentary',
+      seq,
+      text,
+    });
+  }
+
   const onBallEvent = (ball) => broadcastBall(ball);
   const onLeaderboardEvent = (payload) => broadcastLeaderboard(payload);
   const onChatEvent = (chatMessage) => broadcastChat(chatMessage);
+  const onCommentaryEvent = (payload) => broadcastCommentary(payload);
   ballEvents.on('ball', onBallEvent);
   predictionEvents.on('leaderboard', onLeaderboardEvent);
   chatEvents.on('message', onChatEvent);
+  commentaryEvents.on('commentary', onCommentaryEvent);
   httpServer.on('upgrade', onUpgrade);
 
   const pingTimer = setInterval(() => {
@@ -298,6 +309,7 @@ export function attachWebSocketHub(
       ballEvents.off('ball', onBallEvent);
       predictionEvents.off('leaderboard', onLeaderboardEvent);
       chatEvents.off('message', onChatEvent);
+      commentaryEvents.off('commentary', onCommentaryEvent);
       httpServer.off('upgrade', onUpgrade);
       for (const room of rooms.values()) {
         for (const client of room) {

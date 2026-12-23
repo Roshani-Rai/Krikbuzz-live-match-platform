@@ -9,6 +9,7 @@ import {
   getUserPredictions,
 } from '../services/predictionService.js';
 import { getRecentChatMessages, postChatMessage } from '../services/chatService.js';
+import { askMatch } from '../services/askService.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
 
 const router = Router();
@@ -146,6 +147,22 @@ router.post('/:id/chat', requireAuth, async (req, res, next) => {
       if (err.status === 429 && err.retryAfterSeconds) {
         res.set('Retry-After', String(err.retryAfterSeconds));
       }
+      return res.status(err.status).json({ error: err.message });
+    }
+    return next(err);
+  }
+});
+
+router.post('/:id/ask', async (req, res, next) => {
+  try {
+    const { question } = req.body || {};
+    const result = await askMatch({
+      matchId: req.params.id,
+      question,
+    });
+    return res.status(200).json({ answer: result.answer });
+  } catch (err) {
+    if (err && err.status) {
       return res.status(err.status).json({ error: err.message });
     }
     return next(err);

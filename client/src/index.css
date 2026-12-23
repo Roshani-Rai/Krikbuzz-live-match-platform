@@ -941,6 +941,75 @@ body {
   color: var(--text-muted);
 }
 
+.ball-commentary {
+  margin-top: 3px;
+  font-size: 0.8rem;
+  color: #a7f3d0;
+  font-style: italic;
+  line-height: 1.35;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.suggestion-chip {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--card-border);
+  background: var(--input-bg);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.suggestion-chip:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--primary);
+}
+
+.suggestion-chip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.suggestion-chip:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ask-result {
+  margin-top: 12px;
+  margin-bottom: 0;
+}
+
+.ask-answer {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--success-bg);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.ask-q {
+  margin: 0 0 4px;
+  font-size: 0.78rem;
+  color: #6ee7b7;
+  font-weight: 600;
+}
+
+.ask-a {
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
 @media (min-width: 640px) {
   .app-shell {
     padding: 32px 24px;

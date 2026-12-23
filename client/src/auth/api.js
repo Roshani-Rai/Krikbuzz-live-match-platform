@@ -107,3 +107,10 @@ export function postChatMessageApi(matchId, text) {
     body: { text },
   });
 }
+
+export function askMatchApi(matchId, question) {
+  return request(`/api/matches/${encodeURIComponent(matchId)}/ask`, {
+    method: 'POST',
+    body: { question },
+  });
+}
