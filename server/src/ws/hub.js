@@ -8,6 +8,7 @@ import { ballEvents } from '../services/ballService.js';
 import { predictionEvents } from '../services/predictionService.js';
 import { chatEvents } from '../services/chatService.js';
 import { commentaryEvents } from '../services/commentaryService.js';
+import { createRedisBus } from '../services/redisBus.js';
 
 export function formatBallMessage(ball) {
   return {
@@ -60,6 +61,8 @@ export function attachWebSocketHub(
   httpServer,
   {
     pingIntervalMs = 15000,
+    bus = createRedisBus({ redisUrl: '' }),
+    eventSources = { ballEvents, predictionEvents, chatEvents, commentaryEvents },
     loadMissedBalls = (matchId, since) =>
       Ball.find({ matchId, seq: { $gt: since } })
         .sort({ seq: 1 })
@@ -264,14 +267,36 @@ export function attachWebSocketHub(
     });
   }
 
-  const onBallEvent = (ball) => broadcastBall(ball);
-  const onLeaderboardEvent = (payload) => broadcastLeaderboard(payload);
-  const onChatEvent = (chatMessage) => broadcastChat(chatMessage);
-  const onCommentaryEvent = (payload) => broadcastCommentary(payload);
-  ballEvents.on('ball', onBallEvent);
-  predictionEvents.on('leaderboard', onLeaderboardEvent);
-  chatEvents.on('message', onChatEvent);
-  commentaryEvents.on('commentary', onCommentaryEvent);
+  function publishEvent(type, matchId, payload) {
+    Promise.resolve(bus.publish({ type, matchId, payload })).catch((err) => {
+      console.error(`[${bus.instanceId}] Failed to publish ${type}:`, err?.message || err);
+    });
+  }
+
+  function handleBusEvent(event) {
+    if (!event || !event.type || !event.matchId) return;
+    if (event.type === 'ball') {
+      broadcastBall(event.payload);
+    } else if (event.type === 'leaderboard') {
+      broadcastLeaderboard(event.payload);
+    } else if (event.type === 'chat') {
+      broadcastChat(event.payload);
+    } else if (event.type === 'commentary') {
+      broadcastCommentary(event.payload);
+    }
+  }
+
+  const unsubscribePromise = bus.subscribe(handleBusEvent);
+
+  const onBallEvent = (ball) => publishEvent('ball', ball.matchId, ball);
+  const onLeaderboardEvent = (payload) => publishEvent('leaderboard', payload.matchId, payload);
+  const onChatEvent = (chatMessage) => publishEvent('chat', chatMessage.matchId, chatMessage);
+  const onCommentaryEvent = (payload) => publishEvent('commentary', payload.matchId, payload);
+
+  if (eventSources?.ballEvents) eventSources.ballEvents.on('ball', onBallEvent);
+  if (eventSources?.predictionEvents) eventSources.predictionEvents.on('leaderboard', onLeaderboardEvent);
+  if (eventSources?.chatEvents) eventSources.chatEvents.on('message', onChatEvent);
+  if (eventSources?.commentaryEvents) eventSources.commentaryEvents.on('commentary', onCommentaryEvent);
   httpServer.on('upgrade', onUpgrade);
 
   const pingTimer = setInterval(() => {
@@ -295,6 +320,8 @@ export function attachWebSocketHub(
   return {
     wss,
     rooms,
+    bus,
+    ready: Promise.resolve(unsubscribePromise),
     broadcastBall,
     getConnectionCount(matchId) {
       if (matchId) return rooms.get(matchId)?.size || 0;
@@ -304,13 +331,19 @@ export function attachWebSocketHub(
       }
       return total;
     },
-    close() {
+    async close() {
       clearInterval(pingTimer);
-      ballEvents.off('ball', onBallEvent);
-      predictionEvents.off('leaderboard', onLeaderboardEvent);
-      chatEvents.off('message', onChatEvent);
-      commentaryEvents.off('commentary', onCommentaryEvent);
+      if (eventSources?.ballEvents) eventSources.ballEvents.off('ball', onBallEvent);
+      if (eventSources?.predictionEvents) eventSources.predictionEvents.off('leaderboard', onLeaderboardEvent);
+      if (eventSources?.chatEvents) eventSources.chatEvents.off('message', onChatEvent);
+      if (eventSources?.commentaryEvents) eventSources.commentaryEvents.off('commentary', onCommentaryEvent);
       httpServer.off('upgrade', onUpgrade);
+      try {
+        const unsubscribe = await unsubscribePromise;
+        if (typeof unsubscribe === 'function') unsubscribe();
+      } catch {
+        // Ignore unsubscribe error during shutdown.
+      }
       for (const room of rooms.values()) {
         for (const client of room) {
           client.ws.terminate();

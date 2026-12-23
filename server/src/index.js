@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectDB, disconnectDB } from './db.js';
 import { createApp } from './app.js';
-import { getJwtSecret, getMongoUri, getPort } from './config.js';
+import { getInstanceId, getJwtSecret, getMongoUri, getPort, getRedisUrl } from './config.js';
 import { Match } from './models/Match.js';
 import { Ball } from './models/Ball.js';
 import { User } from './models/User.js';
@@ -14,6 +14,12 @@ import { LeaderboardScore } from './models/LeaderboardScore.js';
 import { ChatMessage } from './models/ChatMessage.js';
 import { ensureDemoMatch, startDemoSimulator } from './services/simulator.js';
 import { attachWebSocketHub } from './ws/hub.js';
+import {
+  createLeaderElector,
+  createRedisBus,
+  createRedisRateLimiter,
+} from './services/redisBus.js';
+import { setDefaultChatRateLimiter } from './services/chatService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,21 +47,60 @@ async function start() {
     process.exit(1);
   }
 
+  const instanceId = getInstanceId();
+  const redisUrl = getRedisUrl();
+  const bus = createRedisBus({ redisUrl, instanceId });
+
+  if (bus.mode === 'redis') {
+    setDefaultChatRateLimiter(createRedisRateLimiter({ redisClient: bus.pubClient }));
+    console.log(`[${instanceId}] Redis pub/sub & distributed chat rate limit enabled.`);
+  } else {
+    console.log(`[${instanceId}] REDIS_URL not set — running in single-instance local mode.`);
+  }
+
   const app = createApp();
   const port = getPort();
   const server = http.createServer(app);
-  const wsHub = attachWebSocketHub(server);
-  const simulator = startDemoSimulator({ intervalMs: 2500 });
+  const wsHub = attachWebSocketHub(server, { bus });
+  await wsHub.ready;
+
+  let simulator = null;
+  const leaderElector = createLeaderElector({
+    bus,
+    onLeaderChange(isLeader) {
+      if (isLeader) {
+        if (!simulator) {
+          simulator = startDemoSimulator({ intervalMs: 2500 });
+          console.log(
+            `[${instanceId}] Simulator LEADER acquired — bowling 1 ball every 2.5s for "demo".`
+          );
+        }
+      } else if (simulator) {
+        simulator.stop();
+        simulator = null;
+        console.log(`[${instanceId}] Simulator leadership lost — stopped local simulator.`);
+      }
+    },
+  });
+
+  await leaderElector.start();
+  if (!leaderElector.isLeader) {
+    console.log(`[${instanceId}] Simulator STANDBY — another instance holds the Redis lock.`);
+  }
 
   server.listen(port, () => {
-    console.log(`Krikbuzz Live server listening on http://localhost:${port}`);
-    console.log(`WebSocket hub listening on ws://localhost:${port}/ws`);
-    console.log('Demo match simulator started (1 ball every 2.5s for match "demo")');
+    console.log(`[${instanceId}] Krikbuzz Live listening on http://localhost:${port}`);
+    console.log(`[${instanceId}] WebSocket hub listening on ws://localhost:${port}/ws`);
   });
 
   async function shutdown() {
-    simulator.stop();
+    await leaderElector.stop();
+    if (simulator) {
+      simulator.stop();
+      simulator = null;
+    }
     await wsHub.close();
+    await bus.close();
     server.close(async () => {
       await disconnectDB();
       process.exit(0);

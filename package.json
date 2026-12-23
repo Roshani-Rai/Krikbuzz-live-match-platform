@@ -10,6 +10,7 @@
     "test": "npm --prefix server test",
     "load-test": "node scripts/load-test.js",
     "build": "npm --prefix client run build",
-    "start": "npm --prefix server start"
+    "start": "npm --prefix server start",
+    "start:two": "node scripts/start-two.js"
   }
 }

@@ -14,6 +14,14 @@ export function getMongoUri() {
   return (process.env.MONGODB_URI || '').trim();
 }
 
+export function getRedisUrl() {
+  return (process.env.REDIS_URL || '').trim();
+}
+
+export function getInstanceId() {
+  return (process.env.INSTANCE_ID || `instance-${process.pid}`).trim();
+}
+
 export function getPort() {
   const parsed = Number.parseInt(process.env.PORT || '5000', 10);
   return Number.isNaN(parsed) || parsed <= 0 ? 5000 : parsed;

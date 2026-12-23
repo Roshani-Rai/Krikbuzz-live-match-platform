@@ -49,7 +49,18 @@ export function createRateLimiter({
   };
 }
 
-export const defaultChatRateLimiter = createRateLimiter();
+const localChatRateLimiter = createRateLimiter();
+export const defaultChatRateLimiter = localChatRateLimiter;
+let activeChatRateLimiter = localChatRateLimiter;
+
+export function setDefaultChatRateLimiter(limiter) {
+  activeChatRateLimiter = limiter || localChatRateLimiter;
+}
+
+export function resetDefaultChatRateLimiter() {
+  activeChatRateLimiter = localChatRateLimiter;
+  localChatRateLimiter.reset();
+}
 
 function makeHttpError(status, message, extra = {}) {
   const err = new Error(message);
@@ -76,7 +87,7 @@ export async function postChatMessage({
   matchId,
   user,
   text,
-  rateLimiter = defaultChatRateLimiter,
+  rateLimiter = activeChatRateLimiter,
   moderator = moderateText,
 }) {
   if (typeof text !== 'string') {
@@ -97,7 +108,7 @@ export async function postChatMessage({
   }
 
   // Enforce rate limit BEFORE moderation so blocked spam never burns LLM quota.
-  const limit = rateLimiter.check(user.id);
+  const limit = await rateLimiter.check(user.id);
   if (!limit.allowed) {
     throw makeHttpError(429, 'Rate limit exceeded: max 5 messages per 10 seconds.', {
       retryAfterSeconds: Math.ceil(limit.retryAfterMs / 1000),
