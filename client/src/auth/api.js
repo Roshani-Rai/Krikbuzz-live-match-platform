@@ -77,3 +77,21 @@ export function simulateBallApi(matchId) {
     auth: true,
   });
 }
+
+export function submitPredictionApi(matchId, { innings, over, bucket }) {
+  return request(`/api/matches/${encodeURIComponent(matchId)}/predictions`, {
+    method: 'POST',
+    auth: true,
+    body: { innings, over, bucket },
+  });
+}
+
+export function getMyPredictionsApi(matchId) {
+  return request(`/api/matches/${encodeURIComponent(matchId)}/predictions/me`, {
+    auth: true,
+  });
+}
+
+export function getLeaderboardApi(matchId) {
+  return request(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`);
+}

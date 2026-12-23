@@ -5,6 +5,7 @@ import { User, toPublicUser } from '../models/User.js';
 import { Match } from '../models/Match.js';
 import { Ball, toPublicBall } from '../models/Ball.js';
 import { ballEvents } from '../services/ballService.js';
+import { predictionEvents } from '../services/predictionService.js';
 
 export function formatBallMessage(ball) {
   return {
@@ -227,8 +228,29 @@ export function attachWebSocketHub(
     });
   }
 
+  function broadcastMatchEvent(matchId, payload) {
+    const room = rooms.get(matchId);
+    if (!room || room.size === 0) return;
+
+    const serialized = JSON.stringify(payload);
+    for (const client of room) {
+      if (client.ws.readyState === WebSocket.OPEN) {
+        sendJson(client.ws, serialized);
+      }
+    }
+  }
+
+  function broadcastLeaderboard(payload) {
+    broadcastMatchEvent(payload.matchId, {
+      type: 'leaderboard',
+      ...payload,
+    });
+  }
+
   const onBallEvent = (ball) => broadcastBall(ball);
+  const onLeaderboardEvent = (payload) => broadcastLeaderboard(payload);
   ballEvents.on('ball', onBallEvent);
+  predictionEvents.on('leaderboard', onLeaderboardEvent);
   httpServer.on('upgrade', onUpgrade);
 
   const pingTimer = setInterval(() => {
@@ -264,6 +286,7 @@ export function attachWebSocketHub(
     close() {
       clearInterval(pingTimer);
       ballEvents.off('ball', onBallEvent);
+      predictionEvents.off('leaderboard', onLeaderboardEvent);
       httpServer.off('upgrade', onUpgrade);
       for (const room of rooms.values()) {
         for (const client of room) {

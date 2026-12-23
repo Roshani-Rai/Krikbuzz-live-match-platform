@@ -8,6 +8,9 @@ import { getJwtSecret, getMongoUri, getPort } from './config.js';
 import { Match } from './models/Match.js';
 import { Ball } from './models/Ball.js';
 import { User } from './models/User.js';
+import { Prediction } from './models/Prediction.js';
+import { OverResult } from './models/OverResult.js';
+import { LeaderboardScore } from './models/LeaderboardScore.js';
 import { ensureDemoMatch, startDemoSimulator } from './services/simulator.js';
 import { attachWebSocketHub } from './ws/hub.js';
 
@@ -21,7 +24,14 @@ async function start() {
   try {
     getJwtSecret();
     await connectDB(getMongoUri());
-    await Promise.all([User.syncIndexes(), Match.syncIndexes(), Ball.syncIndexes()]);
+    await Promise.all([
+      User.syncIndexes(),
+      Match.syncIndexes(),
+      Ball.syncIndexes(),
+      Prediction.syncIndexes(),
+      OverResult.syncIndexes(),
+      LeaderboardScore.syncIndexes(),
+    ]);
     await ensureDemoMatch();
   } catch (err) {
     console.error(`Startup failed: ${err.message}`);

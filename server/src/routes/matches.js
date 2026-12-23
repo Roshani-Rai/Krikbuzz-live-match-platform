@@ -3,6 +3,11 @@ import { Match, toPublicMatch } from '../models/Match.js';
 import { Ball, toPublicBall } from '../models/Ball.js';
 import { computeMatchScorecards } from '../scorecard.js';
 import { simulateNextBall } from '../services/simulator.js';
+import {
+  createPrediction,
+  getLeaderboard,
+  getUserPredictions,
+} from '../services/predictionService.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
 
 const router = Router();
@@ -60,6 +65,55 @@ router.get('/:id/balls', async (req, res, next) => {
     return res.status(200).json({
       balls: balls.map(toPublicBall),
     });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/predictions', requireAuth, async (req, res, next) => {
+  try {
+    const { innings, over, bucket } = req.body || {};
+    const prediction = await createPrediction({
+      matchId: req.params.id,
+      user: req.user,
+      innings,
+      over,
+      bucket,
+    });
+    return res.status(201).json({ prediction });
+  } catch (err) {
+    if (err && err.status) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    return next(err);
+  }
+});
+
+router.get('/:id/predictions/me', requireAuth, async (req, res, next) => {
+  try {
+    const matchId = req.params.id;
+    const match = await Match.findById(matchId).lean();
+    if (!match) {
+      return res.status(404).json({ error: 'Match not found' });
+    }
+
+    const predictions = await getUserPredictions(matchId, req.user.id, match.cycle);
+    return res.status(200).json({ cycle: match.cycle, predictions });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:id/leaderboard', async (req, res, next) => {
+  try {
+    const matchId = req.params.id;
+    const match = await Match.findById(matchId).lean();
+    if (!match) {
+      return res.status(404).json({ error: 'Match not found' });
+    }
+
+    const leaderboard = await getLeaderboard(matchId);
+    return res.status(200).json({ matchId, leaderboard });
   } catch (err) {
     return next(err);
   }

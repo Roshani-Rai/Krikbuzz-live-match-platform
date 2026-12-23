@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getMatchesApi, simulateBallApi } from '../auth/api.js';
+import {
+  getLeaderboardApi,
+  getMatchesApi,
+  getMyPredictionsApi,
+  simulateBallApi,
+} from '../auth/api.js';
 import { getToken } from '../auth/storage.js';
 import { computeLiveScorecards } from '../utils/scorecard.js';
+import PredictionCard from '../components/PredictionCard.jsx';
+import LeaderboardCard from '../components/LeaderboardCard.jsx';
 
 const BASE_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 10000;
@@ -30,6 +37,9 @@ function describeBall(ball) {
 export default function MatchPage({ user, onOpenLogin }) {
   const [match, setMatch] = useState(null);
   const [balls, setBalls] = useState([]);
+  const [leaderboard, setLeaderboard] = useState([]);
+  const [lbLoading, setLbLoading] = useState(true);
+  const [myPredictions, setMyPredictions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [wsState, setWsState] = useState('idle'); // 'idle' | 'connecting' | 'connected' | 'reconnecting'
@@ -64,17 +74,50 @@ export default function MatchPage({ user, onOpenLogin }) {
       const activeMatch = list.find((m) => m.id === 'demo') || list[0] || null;
       setMatch(activeMatch);
       setError('');
+
+      if (activeMatch) {
+        try {
+          const lbData = await getLeaderboardApi(activeMatch.id);
+          setLeaderboard(lbData.leaderboard || []);
+        } catch {
+          // Non-fatal: leaderboard updates live over WebSocket.
+        } finally {
+          setLbLoading(false);
+        }
+      } else {
+        setLbLoading(false);
+      }
     } catch (err) {
       setError(err.message || 'Unable to load live match data.');
+      setLbLoading(false);
     } finally {
       setLoading(false);
     }
   }, []);
 
-  // Load match metadata once (no polling!).
+  const refreshMyPredictions = useCallback(async (matchId) => {
+    if (!matchId || !getToken()) return;
+    try {
+      const data = await getMyPredictionsApi(matchId);
+      setMyPredictions(data.predictions || []);
+    } catch {
+      // Ignore non-fatal fetch error.
+    }
+  }, []);
+
+  // Load match metadata & initial leaderboard once (no polling!).
   useEffect(() => {
     loadMatchMetadata();
   }, [loadMatchMetadata]);
+
+  // Load current user's predictions once logged in and match is known.
+  useEffect(() => {
+    if (match?.id && user) {
+      refreshMyPredictions(match.id);
+    } else {
+      setMyPredictions([]);
+    }
+  }, [match?.id, user, refreshMyPredictions]);
 
   // Connect to the WebSocket hub with automatic reconnect + exponential backoff.
   useEffect(() => {
@@ -124,8 +167,13 @@ export default function MatchPage({ user, onOpenLogin }) {
       socket.addEventListener('message', (event) => {
         try {
           const msg = JSON.parse(event.data);
-          if (msg && msg.type === 'ball') {
+          if (!msg) return;
+          if (msg.type === 'ball') {
             mergeBalls([msg]);
+          } else if (msg.type === 'leaderboard' && Array.isArray(msg.leaderboard)) {
+            setLeaderboard(msg.leaderboard);
+            setLbLoading(false);
+            refreshMyPredictions(matchId);
           }
         } catch {
           // Ignore malformed frames.
@@ -161,7 +209,7 @@ export default function MatchPage({ user, onOpenLogin }) {
         wsRef.current = null;
       }
     };
-  }, [match?.id, user, mergeBalls]);
+  }, [match?.id, user, mergeBalls, refreshMyPredictions]);
 
   async function handleSimulateBall() {
     if (!match) return;
@@ -179,21 +227,70 @@ export default function MatchPage({ user, onOpenLogin }) {
     }
   }
 
+  function handlePredictionSaved(prediction) {
+    setMyPredictions((prev) => {
+      const filtered = prev.filter((p) => p.id !== prediction.id);
+      return [prediction, ...filtered];
+    });
+  }
+
   const sc = useMemo(() => {
     if (!match) return null;
     if (balls.length > 0) {
       return computeLiveScorecards(balls, match.cycle, match.innings);
     }
-    return (
-      match.scorecard ||
-      computeLiveScorecards([], match.cycle, match.innings)
-    );
+    return match.scorecard || computeLiveScorecards([], match.cycle, match.innings);
   }, [balls, match]);
 
   const currentCycleBalls = useMemo(() => {
     if (!sc) return [];
     return balls.filter((b) => b.cycle === sc.cycle);
   }, [balls, sc]);
+
+  // Determine the next unlocked over for prediction in the current cycle.
+  const predictionTarget = useMemo(() => {
+    if (!match || !sc) {
+      return { targetInnings: 1, targetOver: 0, isLockedByMatch: true };
+    }
+    const maxOvers = match.oversPerInnings || 2;
+    const innBalls = currentCycleBalls.filter((b) => b.innings === sc.innings);
+
+    if (innBalls.length === 0) {
+      return { targetInnings: sc.innings, targetOver: 0, isLockedByMatch: false };
+    }
+
+    const highestStartedOver = Math.max(...innBalls.map((b) => b.over));
+    const nextOver = highestStartedOver + 1;
+
+    if (nextOver < maxOvers) {
+      return { targetInnings: sc.innings, targetOver: nextOver, isLockedByMatch: false };
+    }
+
+    if (sc.innings === 1) {
+      return { targetInnings: 2, targetOver: 0, isLockedByMatch: false };
+    }
+
+    return { targetInnings: 2, targetOver: maxOvers - 1, isLockedByMatch: true };
+  }, [match, sc, currentCycleBalls]);
+
+  const existingPrediction = useMemo(() => {
+    if (!sc || predictionTarget.isLockedByMatch) return null;
+    return (
+      myPredictions.find(
+        (p) =>
+          p.cycle === sc.cycle &&
+          p.innings === predictionTarget.targetInnings &&
+          p.over === predictionTarget.targetOver
+      ) || null
+    );
+  }, [myPredictions, sc, predictionTarget]);
+
+  const lastScoredPrediction = useMemo(() => {
+    if (!sc) return null;
+    return (
+      myPredictions.find((p) => p.cycle === sc.cycle && p.scored) || null
+    );
+  }, [myPredictions, sc]);
 
   const recentBalls = useMemo(() => currentCycleBalls.slice(-8), [currentCycleBalls]);
   const feedBalls = useMemo(() => [...balls].reverse().slice(0, 40), [balls]);
@@ -337,13 +434,36 @@ export default function MatchPage({ user, onOpenLogin }) {
         )}
       </section>
 
+      <PredictionCard
+        matchId={match.id}
+        cycle={sc.cycle}
+        targetInnings={predictionTarget.targetInnings}
+        targetOver={predictionTarget.targetOver}
+        isLockedByMatch={predictionTarget.isLockedByMatch}
+        existingPrediction={existingPrediction}
+        lastScoredPrediction={lastScoredPrediction}
+        user={user}
+        onPredictionSaved={handlePredictionSaved}
+        onOpenLogin={onOpenLogin}
+      />
+
+      <LeaderboardCard
+        leaderboard={leaderboard}
+        loading={lbLoading}
+        currentUserId={user?.id}
+      />
+
       <section className="card feed-card" aria-labelledby="feed-heading">
         <div className="feed-header">
           <h2 id="feed-heading" className="section-title">
             Ball-by-ball feed
           </h2>
           <span className="poll-note">
-            {wsState === 'connected' ? 'WebSocket live' : wsState === 'reconnecting' ? 'Reconnecting…' : 'Log in for live'}
+            {wsState === 'connected'
+              ? 'WebSocket live'
+              : wsState === 'reconnecting'
+              ? 'Reconnecting…'
+              : 'Log in for live'}
           </span>
         </div>
 

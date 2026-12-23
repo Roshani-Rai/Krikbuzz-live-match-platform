@@ -2,6 +2,7 @@ import { Match, toPublicMatch } from '../models/Match.js';
 import { Ball } from '../models/Ball.js';
 import { computeScorecard, computeMatchScorecards } from '../scorecard.js';
 import { recordBall } from './ballService.js';
+import { scoreCompletedOver } from './predictionService.js';
 
 export const DEMO_MATCH_ID = 'demo';
 
@@ -150,6 +151,15 @@ export function simulateNextBall(matchId, { rng = Math.random, forcedOutcome } =
       batter,
       bowler,
     });
+
+    // When the 6th legal ball finishes an over, score predictions atomically (once only).
+    if (ball.isLegal && ball.ballInOver === 6) {
+      try {
+        await scoreCompletedOver(matchId, ball.cycle, ball.innings, ball.over);
+      } catch (err) {
+        console.error('Failed to score completed over:', err?.message || err);
+      }
+    }
 
     const updatedCycleBalls = [...cycleBalls, ball];
     const scorecard = computeMatchScorecards(updatedCycleBalls, cycle, innings);
