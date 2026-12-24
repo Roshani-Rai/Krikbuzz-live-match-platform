@@ -66,6 +66,20 @@ export function googleLoginApi(credential) {
   });
 }
 
+export function forgotPasswordApi(email) {
+  return request('/api/auth/forgot-password', {
+    method: 'POST',
+    body: { email },
+  });
+}
+
+export function resetPasswordApi({ token, password }) {
+  return request('/api/auth/reset-password', {
+    method: 'POST',
+    body: { token, password },
+  });
+}
+
 export function meApi() {
   return request('/api/auth/me', { auth: true });
 }

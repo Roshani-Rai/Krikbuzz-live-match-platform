@@ -17,6 +17,7 @@
     "ioredis": "^6.2.0",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.13.6",
+    "nodemailer": "^11.1.0",
     "web-push": "^4.0.0",
     "ws": "^8.23.4"
   },

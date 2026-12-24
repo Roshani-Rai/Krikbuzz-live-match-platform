@@ -15,6 +15,7 @@ import { ChatMessage } from './models/ChatMessage.js';
 import { InningsSummary } from './models/InningsSummary.js';
 import { PushSubscription } from './models/PushSubscription.js';
 import { WicketPushLog } from './models/WicketPushLog.js';
+import { PasswordReset } from './models/PasswordReset.js';
 import { ensureDemoMatch, startDemoSimulator } from './services/simulator.js';
 import { attachWebSocketHub } from './ws/hub.js';
 import {
@@ -23,6 +24,11 @@ import {
   createRedisRateLimiter,
 } from './services/redisBus.js';
 import { setDefaultChatRateLimiter } from './services/chatService.js';
+import {
+  AUTH_RESET_RATE_LIMIT_MAX,
+  AUTH_RESET_RATE_LIMIT_WINDOW_MS,
+  setPasswordResetRateLimiters,
+} from './services/passwordResetService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,6 +51,7 @@ async function start() {
       InningsSummary.syncIndexes(),
       PushSubscription.syncIndexes(),
       WicketPushLog.syncIndexes(),
+      PasswordReset.syncIndexes(),
     ]);
     await ensureDemoMatch();
     console.log('Database indexes synced and demo match ready.');
@@ -59,6 +66,32 @@ async function start() {
 
   if (bus.mode === 'redis') {
     setDefaultChatRateLimiter(createRedisRateLimiter({ redisClient: bus.pubClient }));
+    setPasswordResetRateLimiters({
+      forgotIp: createRedisRateLimiter({
+        redisClient: bus.pubClient,
+        max: AUTH_RESET_RATE_LIMIT_MAX,
+        windowMs: AUTH_RESET_RATE_LIMIT_WINDOW_MS,
+        keyPrefix: 'krikbuzz:rl:forgot:ip:',
+      }),
+      forgotEmail: createRedisRateLimiter({
+        redisClient: bus.pubClient,
+        max: AUTH_RESET_RATE_LIMIT_MAX,
+        windowMs: AUTH_RESET_RATE_LIMIT_WINDOW_MS,
+        keyPrefix: 'krikbuzz:rl:forgot:email:',
+      }),
+      resetIp: createRedisRateLimiter({
+        redisClient: bus.pubClient,
+        max: AUTH_RESET_RATE_LIMIT_MAX,
+        windowMs: AUTH_RESET_RATE_LIMIT_WINDOW_MS,
+        keyPrefix: 'krikbuzz:rl:reset:ip:',
+      }),
+      resetToken: createRedisRateLimiter({
+        redisClient: bus.pubClient,
+        max: AUTH_RESET_RATE_LIMIT_MAX,
+        windowMs: AUTH_RESET_RATE_LIMIT_WINDOW_MS,
+        keyPrefix: 'krikbuzz:rl:reset:token:',
+      }),
+    });
     console.log(`[${instanceId}] Redis pub/sub & distributed chat rate limit enabled.`);
   } else {
     console.log(`[${instanceId}] REDIS_URL not set — running in single-instance local mode.`);

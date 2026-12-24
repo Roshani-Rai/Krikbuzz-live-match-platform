@@ -38,3 +38,22 @@ export function getPort() {
   const parsed = Number.parseInt(process.env.PORT || '5000', 10);
   return Number.isNaN(parsed) || parsed <= 0 ? 5000 : parsed;
 }
+
+export function getAppUrl() {
+  const raw = (process.env.APP_URL || '').trim();
+  if (raw) {
+    return raw.replace(/\/+$/, '');
+  }
+  return `http://localhost:${getPort()}`;
+}
+
+export function getSmtpConfig() {
+  const parsedPort = Number.parseInt((process.env.SMTP_PORT || '587').trim(), 10);
+  return {
+    host: (process.env.SMTP_HOST || '').trim(),
+    port: Number.isNaN(parsedPort) || parsedPort <= 0 ? 587 : parsedPort,
+    user: (process.env.SMTP_USER || '').trim(),
+    pass: (process.env.SMTP_PASS || '').trim(),
+    from: (process.env.MAIL_FROM || '').trim(),
+  };
+}

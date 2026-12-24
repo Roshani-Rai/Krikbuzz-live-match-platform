@@ -6,6 +6,13 @@ import { User, toPublicUser } from '../models/User.js';
 import { getAdminEmail, getJwtSecret } from '../config.js';
 import { requireAuth } from '../middleware/auth.js';
 import { verifyGoogleCredential } from '../services/googleAuth.js';
+import {
+  FORGOT_PASSWORD_MESSAGE,
+  getPasswordResetRateLimiters,
+  hashResetToken,
+  requestPasswordReset,
+  resetPasswordWithToken,
+} from '../services/passwordResetService.js';
 
 const router = Router();
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -154,6 +161,74 @@ router.post('/google', async (req, res, next) => {
 
 router.get('/me', requireAuth, (req, res) => {
   return res.status(200).json({ user: req.user });
+});
+
+function getClientIp(req) {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function sendRateLimitResponse(res, retryAfterMs) {
+  const retryAfterSeconds = Math.max(1, Math.ceil((retryAfterMs || 1000) / 1000));
+  res.set('Retry-After', String(retryAfterSeconds));
+  return res
+    .status(429)
+    .json({ error: 'Too many password reset requests. Please try again later.' });
+}
+
+router.post('/forgot-password', async (req, res, next) => {
+  try {
+    const limiters = getPasswordResetRateLimiters();
+    const ipCheck = await limiters.forgotIp.check(getClientIp(req));
+    if (!ipCheck.allowed) {
+      return sendRateLimitResponse(res, ipCheck.retryAfterMs);
+    }
+
+    const { email } = req.body || {};
+    if (typeof email !== 'string') {
+      return res.status(400).json({ error: 'Please enter a valid email address' });
+    }
+
+    const cleanEmail = normalizeEmail(email);
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address' });
+    }
+
+    const emailCheck = await limiters.forgotEmail.check(cleanEmail);
+    if (!emailCheck.allowed) {
+      return sendRateLimitResponse(res, emailCheck.retryAfterMs);
+    }
+
+    await requestPasswordReset({ email: cleanEmail });
+    return res.status(200).json({ message: FORGOT_PASSWORD_MESSAGE });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/reset-password', async (req, res, next) => {
+  try {
+    const limiters = getPasswordResetRateLimiters();
+    const ipCheck = await limiters.resetIp.check(getClientIp(req));
+    if (!ipCheck.allowed) {
+      return sendRateLimitResponse(res, ipCheck.retryAfterMs);
+    }
+
+    const { token, password } = req.body || {};
+    if (typeof token === 'string' && token.trim()) {
+      const tokenCheck = await limiters.resetToken.check(hashResetToken(token.trim()));
+      if (!tokenCheck.allowed) {
+        return sendRateLimitResponse(res, tokenCheck.retryAfterMs);
+      }
+    }
+
+    const result = await resetPasswordWithToken({ token, password });
+    return res.status(200).json(result);
+  } catch (err) {
+    if (err && err.status) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    return next(err);
+  }
 });
 
 export default router;

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { loginApi } from '../auth/api.js';
 import GoogleSignInButton from '../components/GoogleSignInButton.jsx';
 
-export default function LoginPage({ onSuccess, onSwitchToSignup }) {
+export default function LoginPage({ onSuccess, onSwitchToSignup, onForgotPassword }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -60,7 +60,19 @@ export default function LoginPage({ onSuccess, onSwitchToSignup }) {
         </div>
 
         <div className="field">
-          <label htmlFor="login-password">Password</label>
+          <div className="field-label-row">
+            <label htmlFor="login-password">Password</label>
+            <a
+              href="/forgot-password"
+              className="text-link field-inline-link"
+              onClick={(e) => {
+                e.preventDefault();
+                onForgotPassword?.();
+              }}
+            >
+              Forgot password?
+            </a>
+          </div>
           <input
             id="login-password"
             type="password"

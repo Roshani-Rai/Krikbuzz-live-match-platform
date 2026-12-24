@@ -3,6 +3,8 @@ import { meApi } from './auth/api.js';
 import { clearToken, getToken, setToken } from './auth/storage.js';
 import LoginPage from './pages/LoginPage.jsx';
 import SignupPage from './pages/SignupPage.jsx';
+import ForgotPasswordPage from './pages/ForgotPasswordPage.jsx';
+import ResetPasswordPage from './pages/ResetPasswordPage.jsx';
 import HomePage from './pages/HomePage.jsx';
 import MatchPage from './pages/MatchPage.jsx';
 
@@ -10,6 +12,8 @@ function readRoute() {
   const path = window.location.pathname;
   if (path === '/signup') return 'signup';
   if (path === '/login') return 'login';
+  if (path === '/forgot-password') return 'forgot-password';
+  if (path === '/reset-password') return 'reset-password';
   if (path === '/account') return 'account';
   return 'match';
 }
@@ -22,7 +26,7 @@ export default function App() {
 
   function navigate(nextRoute) {
     const path = nextRoute === 'match' ? '/' : `/${nextRoute}`;
-    if (window.location.pathname !== path) {
+    if (window.location.pathname !== path || window.location.search) {
       window.history.pushState({}, '', path);
     }
     setRoute(nextRoute);
@@ -118,6 +122,8 @@ export default function App() {
   const isAuthScreen =
     (route === 'login' && !user) ||
     (route === 'signup' && !user) ||
+    route === 'forgot-password' ||
+    route === 'reset-password' ||
     (route === 'account' && user);
 
   if (isAuthScreen) {
@@ -155,6 +161,13 @@ export default function App() {
           )}
           {route === 'account' && user ? (
             <HomePage user={user} onLogout={handleLogout} />
+          ) : route === 'reset-password' ? (
+            <ResetPasswordPage
+              onGoToLogin={() => navigate('login')}
+              onRequestNewLink={() => navigate('forgot-password')}
+            />
+          ) : route === 'forgot-password' ? (
+            <ForgotPasswordPage onBackToLogin={() => navigate('login')} />
           ) : route === 'signup' ? (
             <SignupPage
               onSuccess={handleAuthSuccess}
@@ -164,6 +177,7 @@ export default function App() {
             <LoginPage
               onSuccess={handleAuthSuccess}
               onSwitchToSignup={() => navigate('signup')}
+              onForgotPassword={() => navigate('forgot-password')}
             />
           )}
         </main>
