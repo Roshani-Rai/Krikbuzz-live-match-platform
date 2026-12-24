@@ -114,3 +114,8 @@ export function askMatchApi(matchId, question) {
     body: { question },
   });
 }
+
+export function getInningsSummaryApi(matchId, innings) {
+  const query = innings === 1 || innings === 2 ? `?innings=${innings}` : '';
+  return request(`/api/matches/${encodeURIComponent(matchId)}/summary${query}`);
+}

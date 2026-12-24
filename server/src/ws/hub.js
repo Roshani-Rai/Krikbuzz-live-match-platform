@@ -8,6 +8,7 @@ import { ballEvents } from '../services/ballService.js';
 import { predictionEvents } from '../services/predictionService.js';
 import { chatEvents } from '../services/chatService.js';
 import { commentaryEvents } from '../services/commentaryService.js';
+import { summaryEvents } from '../services/summaryService.js';
 import { createRedisBus } from '../services/redisBus.js';
 
 export function formatBallMessage(ball) {
@@ -62,7 +63,7 @@ export function attachWebSocketHub(
   {
     pingIntervalMs = 15000,
     bus = createRedisBus({ redisUrl: '' }),
-    eventSources = { ballEvents, predictionEvents, chatEvents, commentaryEvents },
+    eventSources = { ballEvents, predictionEvents, chatEvents, commentaryEvents, summaryEvents },
     loadMissedBalls = (matchId, since) =>
       Ball.find({ matchId, seq: { $gt: since } })
         .sort({ seq: 1 })
@@ -267,6 +268,14 @@ export function attachWebSocketHub(
     });
   }
 
+  function broadcastSummary({ matchId, innings, highlights }) {
+    broadcastMatchEvent(matchId, {
+      type: 'summary',
+      innings,
+      highlights,
+    });
+  }
+
   function publishEvent(type, matchId, payload) {
     Promise.resolve(bus.publish({ type, matchId, payload })).catch((err) => {
       console.error(`[${bus.instanceId}] Failed to publish ${type}:`, err?.message || err);
@@ -283,6 +292,8 @@ export function attachWebSocketHub(
       broadcastChat(event.payload);
     } else if (event.type === 'commentary') {
       broadcastCommentary(event.payload);
+    } else if (event.type === 'summary') {
+      broadcastSummary(event.payload);
     }
   }
 
@@ -292,11 +303,13 @@ export function attachWebSocketHub(
   const onLeaderboardEvent = (payload) => publishEvent('leaderboard', payload.matchId, payload);
   const onChatEvent = (chatMessage) => publishEvent('chat', chatMessage.matchId, chatMessage);
   const onCommentaryEvent = (payload) => publishEvent('commentary', payload.matchId, payload);
+  const onSummaryEvent = (payload) => publishEvent('summary', payload.matchId, payload);
 
   if (eventSources?.ballEvents) eventSources.ballEvents.on('ball', onBallEvent);
   if (eventSources?.predictionEvents) eventSources.predictionEvents.on('leaderboard', onLeaderboardEvent);
   if (eventSources?.chatEvents) eventSources.chatEvents.on('message', onChatEvent);
   if (eventSources?.commentaryEvents) eventSources.commentaryEvents.on('commentary', onCommentaryEvent);
+  if (eventSources?.summaryEvents) eventSources.summaryEvents.on('summary', onSummaryEvent);
   httpServer.on('upgrade', onUpgrade);
 
   const pingTimer = setInterval(() => {
@@ -337,6 +350,7 @@ export function attachWebSocketHub(
       if (eventSources?.predictionEvents) eventSources.predictionEvents.off('leaderboard', onLeaderboardEvent);
       if (eventSources?.chatEvents) eventSources.chatEvents.off('message', onChatEvent);
       if (eventSources?.commentaryEvents) eventSources.commentaryEvents.off('commentary', onCommentaryEvent);
+      if (eventSources?.summaryEvents) eventSources.summaryEvents.off('summary', onSummaryEvent);
       httpServer.off('upgrade', onUpgrade);
       try {
         const unsubscribe = await unsubscribePromise;

@@ -12,6 +12,7 @@ import { Prediction } from './models/Prediction.js';
 import { OverResult } from './models/OverResult.js';
 import { LeaderboardScore } from './models/LeaderboardScore.js';
 import { ChatMessage } from './models/ChatMessage.js';
+import { InningsSummary } from './models/InningsSummary.js';
 import { ensureDemoMatch, startDemoSimulator } from './services/simulator.js';
 import { attachWebSocketHub } from './ws/hub.js';
 import {
@@ -39,6 +40,7 @@ async function start() {
       OverResult.syncIndexes(),
       LeaderboardScore.syncIndexes(),
       ChatMessage.syncIndexes(),
+      InningsSummary.syncIndexes(),
     ]);
     await ensureDemoMatch();
     console.log('Database indexes synced and demo match ready.');

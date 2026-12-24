@@ -10,6 +10,7 @@ import {
 } from '../services/predictionService.js';
 import { getRecentChatMessages, postChatMessage } from '../services/chatService.js';
 import { askMatch } from '../services/askService.js';
+import { getLatestInningsSummary } from '../services/summaryService.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
 
 const router = Router();
@@ -149,6 +150,33 @@ router.post('/:id/chat', requireAuth, async (req, res, next) => {
       }
       return res.status(err.status).json({ error: err.message });
     }
+    return next(err);
+  }
+});
+
+router.get('/:id/summary', async (req, res, next) => {
+  try {
+    const matchId = req.params.id;
+    const match = await Match.findById(matchId).lean();
+    if (!match) {
+      return res.status(404).json({ error: 'Match not found' });
+    }
+
+    let innings;
+    if (req.query.innings !== undefined && req.query.innings !== '') {
+      const raw = String(req.query.innings);
+      if (raw !== '1' && raw !== '2') {
+        return res.status(400).json({ error: 'innings must be 1 or 2' });
+      }
+      innings = Number.parseInt(raw, 10);
+    }
+
+    const summary = await getLatestInningsSummary(matchId, innings);
+    if (!summary) {
+      return res.status(404).json({ error: 'No summary available yet' });
+    }
+    return res.status(200).json(summary);
+  } catch (err) {
     return next(err);
   }
 });

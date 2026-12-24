@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getChatMessagesApi,
+  getInningsSummaryApi,
   getLeaderboardApi,
   getMatchesApi,
   getMyPredictionsApi,
@@ -13,6 +14,7 @@ import PredictionCard from '../components/PredictionCard.jsx';
 import LeaderboardCard from '../components/LeaderboardCard.jsx';
 import ChatPanel from '../components/ChatPanel.jsx';
 import AskMatchCard from '../components/AskMatchCard.jsx';
+import InningsSummaryCard from '../components/InningsSummaryCard.jsx';
 import { FeedSkeleton, ScoreboardSkeleton } from '../components/Skeletons.jsx';
 import {
   IconAsk,
@@ -72,6 +74,7 @@ export default function MatchPage({
   const [lbLoading, setLbLoading] = useState(true);
   const [chatMessages, setChatMessages] = useState([]);
   const [chatLoading, setChatLoading] = useState(true);
+  const [inningsSummary, setInningsSummary] = useState(null);
   const [myPredictions, setMyPredictions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -133,15 +136,19 @@ export default function MatchPage({
       setError('');
 
       if (activeMatch) {
-        const [lbResult, chatResult] = await Promise.allSettled([
+        const [lbResult, chatResult, summaryResult] = await Promise.allSettled([
           getLeaderboardApi(activeMatch.id),
           getChatMessagesApi(activeMatch.id),
+          getInningsSummaryApi(activeMatch.id),
         ]);
         if (lbResult.status === 'fulfilled') {
           setLeaderboard(lbResult.value.leaderboard || []);
         }
         if (chatResult.status === 'fulfilled') {
           setChatMessages(chatResult.value.messages || []);
+        }
+        if (summaryResult.status === 'fulfilled' && summaryResult.value?.highlights?.length) {
+          setInningsSummary(summaryResult.value);
         }
         setLbLoading(false);
         setChatLoading(false);
@@ -264,6 +271,11 @@ export default function MatchPage({
                 ball.seq === msg.seq ? { ...ball, commentary: msg.text } : ball
               )
             );
+          } else if (msg.type === 'summary' && Array.isArray(msg.highlights)) {
+            setInningsSummary({
+              innings: msg.innings,
+              highlights: msg.highlights,
+            });
           } else if (msg.type === 'chat' && msg.id) {
             mergeChatMessage({
               id: msg.id,
@@ -756,6 +768,9 @@ export default function MatchPage({
                   </div>
                 )}
               </section>
+
+              {/* Latest Innings Summary (kept visible until a newer one arrives) */}
+              <InningsSummaryCard summary={inningsSummary} />
 
               {/* Ball-by-ball Feed Card */}
               <section className="panel-card feed-card" aria-labelledby="feed-heading">
