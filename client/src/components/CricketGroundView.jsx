@@ -4,7 +4,6 @@ import {
   BATTER_STUMPS,
   BOUNDARY_RX,
   BOUNDARY_RY,
-  BOWLER_RELEASE,
   BOWLER_START,
   BOWLER_STUMPS,
   CIRCLE_RX,
@@ -12,49 +11,14 @@ import {
   FIELDER_POSITIONS,
   GROUND_CENTER,
   KEEPER_POS,
-  getBoundaryTarget,
-  mapBallToAnimation,
-  pickFielderIndex,
+  NON_STRIKER_CREASE,
+  PAVILION_POS,
+  SCENE_DURATION_MS,
+  buildBallScene,
+  sampleBallScene,
 } from '../utils/groundAnimation.js';
 
-const REPLAY_COALESCE_MS = 90;
-
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-function clamp01(value) {
-  if (value <= 0) return 0;
-  if (value >= 1) return 1;
-  return value;
-}
-
-function easeOutCubic(t) {
-  return 1 - (1 - t) ** 3;
-}
-
-function easeInOutQuad(t) {
-  return t < 0.5 ? 2 * t * t : 1 - ((-2 * t + 2) ** 2) / 2;
-}
-
-function getInitialMotionState() {
-  return {
-    bowlerX: BOWLER_START.x,
-    bowlerY: BOWLER_START.y,
-    batterY: BATTER_CREASE.y,
-    ballX: BOWLER_START.x,
-    ballY: BOWLER_START.y + 4,
-    ballScale: 1,
-    ballVisible: false,
-    ballShadowOpacity: 0,
-    stumpsOffsetX: 0,
-    stumpsHot: false,
-    showBurst: false,
-    showOutcomeLabel: false,
-    targetFielderIdx: -1,
-    activeAnim: mapBallToAnimation(null),
-  };
-}
+const REPLAY_BURST_MS = 100;
 
 function prefersReducedMotion() {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -66,20 +30,117 @@ function prefersReducedMotion() {
 export default function CricketGroundView({ lastBall, liveBallSeq, totalRuns, totalWickets, overs }) {
   // Remember toggle choice in memory only (no localStorage).
   const [showGround, setShowGround] = useState(true);
-  const [motion, setMotion] = useState(() => getInitialMotionState());
+  const [overlay, setOverlay] = useState({
+    label: '',
+    tone: 'dot',
+    extraLabel: null,
+    showOutcome: false,
+    showBurst: false,
+    burstX: GROUND_CENTER.x,
+    burstY: GROUND_CENTER.y,
+    ropeFlash: null,
+    isFreeHit: false,
+  });
+
+  // Direct SVG element refs for smooth 60fps transform/opacity updates without React re-renders.
+  const bowlerRef = useRef(null);
+  const batterRef = useRef(null);
+  const batterCircleRef = useRef(null);
+  const batRef = useRef(null);
+  const newBatterRef = useRef(null);
+  const nonStrikerRef = useRef(null);
+  const keeperRef = useRef(null);
+  const ballRef = useRef(null);
+  const shadowRef = useRef(null);
+  const stumpsRef = useRef(null);
+  const bailLeftRef = useRef(null);
+  const bailRightRef = useRef(null);
+  const fielderRefs = useRef([]);
 
   const rafRef = useRef(null);
-  const coalesceRef = useRef(null);
-  const lastHandledSeqRef = useRef(null);
+  const burstTimerRef = useRef(null);
   const latestBallRef = useRef(lastBall);
+  const lastSeqTriggeredRef = useRef(null);
+  const freeHitActiveRef = useRef(false);
   latestBallRef.current = lastBall;
 
-  const lastBallSummary = useMemo(() => mapBallToAnimation(lastBall), [lastBall]);
+  const scene = useMemo(() => buildBallScene(lastBall), [lastBall]);
 
-  function stopAnimations() {
-    if (coalesceRef.current !== null) {
-      clearTimeout(coalesceRef.current);
-      coalesceRef.current = null;
+  function applyFrameToDom(frame) {
+    if (bowlerRef.current) {
+      bowlerRef.current.setAttribute('transform', `translate(${frame.bowlerX}, ${frame.bowlerY})`);
+    }
+    if (batterRef.current) {
+      batterRef.current.setAttribute('transform', `translate(${frame.batterX}, ${frame.batterY})`);
+      batterRef.current.setAttribute('opacity', String(frame.batterOpacity));
+    }
+    if (batterCircleRef.current) {
+      batterCircleRef.current.setAttribute(
+        'class',
+        frame.batterIsOut ? 'dot-batter dot-batter-out' : 'dot-batter'
+      );
+    }
+    if (batRef.current) {
+      batRef.current.setAttribute('transform', `rotate(${frame.batAngle})`);
+    }
+    if (newBatterRef.current) {
+      newBatterRef.current.setAttribute('transform', `translate(${frame.newBatterX}, ${frame.newBatterY})`);
+      newBatterRef.current.setAttribute('opacity', String(frame.newBatterOpacity));
+    }
+    if (nonStrikerRef.current) {
+      nonStrikerRef.current.setAttribute('transform', `translate(${frame.nonStrikerX}, ${frame.nonStrikerY})`);
+    }
+    if (keeperRef.current) {
+      keeperRef.current.setAttribute('transform', `translate(${frame.keeperX}, ${frame.keeperY})`);
+    }
+    if (ballRef.current) {
+      ballRef.current.setAttribute(
+        'transform',
+        `translate(${frame.ballX}, ${frame.ballY}) scale(${frame.ballScale.toFixed(3)})`
+      );
+      ballRef.current.setAttribute('opacity', frame.ballVisible ? '1' : '0');
+    }
+    if (shadowRef.current) {
+      shadowRef.current.setAttribute(
+        'transform',
+        `translate(${frame.shadowX}, ${frame.shadowY + 12}) scale(${frame.shadowScale.toFixed(3)})`
+      );
+      shadowRef.current.setAttribute('opacity', frame.shadowOpacity.toFixed(2));
+    }
+    if (stumpsRef.current) {
+      stumpsRef.current.setAttribute('transform', `translate(${frame.stumpsOffsetX}, 0)`);
+      stumpsRef.current.setAttribute(
+        'class',
+        frame.stumpsHot ? 'ground-stumps ground-stumps-hit' : 'ground-stumps'
+      );
+    }
+    if (bailLeftRef.current) {
+      bailLeftRef.current.setAttribute(
+        'transform',
+        `translate(${frame.bailLeft.x}, ${frame.bailLeft.y}) rotate(${frame.bailLeft.rot})`
+      );
+      bailLeftRef.current.setAttribute('opacity', String(frame.bailLeft.opacity));
+    }
+    if (bailRightRef.current) {
+      bailRightRef.current.setAttribute(
+        'transform',
+        `translate(${frame.bailRight.x}, ${frame.bailRight.y}) rotate(${frame.bailRight.rot})`
+      );
+      bailRightRef.current.setAttribute('opacity', String(frame.bailRight.opacity));
+    }
+    for (let i = 0; i < FIELDER_POSITIONS.length; i += 1) {
+      const node = fielderRefs.current[i];
+      if (!node) continue;
+      const base = FIELDER_POSITIONS[i];
+      const off = frame.fielderOffsets[i] || { x: 0, y: 0 };
+      node.setAttribute('transform', `translate(${base.x + off.x}, ${base.y + off.y})`);
+    }
+  }
+
+  function stopScene() {
+    if (burstTimerRef.current !== null) {
+      clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = null;
     }
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
@@ -87,201 +148,155 @@ export default function CricketGroundView({ lastBall, liveBallSeq, totalRuns, to
     }
   }
 
-  // Cancel active animation if user switches tabs or unmounts.
+  // Pause/reset cleanly if the tab becomes hidden or component unmounts.
   useEffect(() => {
     function handleVisibilityChange() {
       if (document.hidden) {
-        stopAnimations();
-        const current = mapBallToAnimation(latestBallRef.current);
-        setMotion({
-          ...getInitialMotionState(),
-          activeAnim: current,
-          showOutcomeLabel: Boolean(current.label),
-          showBurst: current.type === 'four' || current.type === 'six',
-          stumpsHot: current.type === 'wicket',
-        });
+        stopScene();
+        const current = buildBallScene(latestBallRef.current);
+        applyFrameToDom(sampleBallScene(current, 1));
+        setOverlay((prev) => ({
+          ...prev,
+          label: current.label,
+          tone: current.tone,
+          extraLabel: current.extraLabel,
+          showOutcome: Boolean(current.label),
+          showBurst: false,
+          ropeFlash: null,
+        }));
       }
     }
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      stopAnimations();
+      stopScene();
     };
   }, []);
 
-  // Trigger animation ONLY for the newest live WebSocket ball, skipping replay bursts.
+  // Reset SVG actors to starting spots whenever the ground is shown again.
+  useEffect(() => {
+    if (showGround) {
+      applyFrameToDom(sampleBallScene(buildBallScene(null), 0));
+    }
+  }, [showGround]);
+
+  // Run the 2.4s delivery scene on each new live WebSocket ball.
+  // Burst arrivals (replay after reconnect) collapse so only the newest ball animates.
   useEffect(() => {
     if (!lastBall || liveBallSeq === null || lastBall.seq !== liveBallSeq) {
       return undefined;
     }
-    if (lastHandledSeqRef.current === lastBall.seq) {
+    if (lastSeqTriggeredRef.current === lastBall.seq) {
       return undefined;
     }
 
-    // Cancel any older pending burst timer or in-flight animation (never queue).
-    stopAnimations();
+    stopScene();
+    const idleFrame = sampleBallScene(buildBallScene(null), 0);
+    applyFrameToDom(idleFrame);
 
-    // Wait briefly so rapid replay bursts collapse to ONLY the newest ball.
-    coalesceRef.current = setTimeout(() => {
-      coalesceRef.current = null;
+    burstTimerRef.current = setTimeout(() => {
+      burstTimerRef.current = null;
       const ball = latestBallRef.current;
       if (!ball || ball.seq !== liveBallSeq) return;
-      lastHandledSeqRef.current = ball.seq;
+      lastSeqTriggeredRef.current = ball.seq;
 
-      const anim = mapBallToAnimation(ball);
+      const ballScene = buildBallScene(ball);
+      const showFreeHitThisBall = freeHitActiveRef.current;
+      // Track FREE HIT for the next ball after a no-ball.
+      freeHitActiveRef.current = Boolean(ballScene.isFreeHitNext);
+
       const reduceMotion = prefersReducedMotion();
       const tabHidden = typeof document !== 'undefined' && document.hidden;
 
-      if (!showGround || reduceMotion || tabHidden || anim.durationMs === 0) {
-        setMotion({
-          ...getInitialMotionState(),
-          activeAnim: anim,
-          showOutcomeLabel: Boolean(anim.label),
-          showBurst: anim.type === 'four' || anim.type === 'six',
-          stumpsHot: anim.type === 'wicket',
+      if (!showGround || reduceMotion || tabHidden || ballScene.durationMs === 0) {
+        applyFrameToDom(sampleBallScene(ballScene, 1));
+        setOverlay({
+          label: ballScene.label,
+          tone: ballScene.tone,
+          extraLabel: ballScene.extraLabel,
+          showOutcome: Boolean(ballScene.label),
+          showBurst: false,
+          burstX: ballScene.ballGroundPathEnd.x,
+          burstY: ballScene.ballGroundPathEnd.y,
+          ropeFlash: null,
+          isFreeHit: showFreeHitThisBall || ballScene.isFreeHitNext,
         });
         return;
       }
 
-      const fielderIdx = anim.targetKind === 'fielder' ? pickFielderIndex() : -1;
-      const fielder = fielderIdx >= 0 ? FIELDER_POSITIONS[fielderIdx] : null;
-      const boundaryTarget =
-        anim.targetKind === 'boundary' || anim.targetKind === 'boundary-arc'
-          ? getBoundaryTarget(ball.seq || 0, anim.targetKind === 'boundary-arc')
-          : null;
-      const wideTarget =
-        anim.extraLabel === 'WD'
-          ? { x: 334, y: 248 }
-          : { x: 274, y: 246 };
-
-      const duration = Math.min(anim.durationMs, 1400);
       const startTime = performance.now();
+      const duration = Math.min(ballScene.durationMs, SCENE_DURATION_MS);
+      let lastOutcome = false;
+      let lastBurst = false;
+      let lastRope = null;
 
-      function frame(now) {
-        const elapsed = now - startTime;
-        const p = clamp01(elapsed / duration);
+      setOverlay({
+        label: ballScene.label,
+        tone: ballScene.tone,
+        extraLabel: ballScene.extraLabel,
+        showOutcome: false,
+        showBurst: false,
+        burstX: ballScene.ballGroundPathEnd.x,
+        burstY: ballScene.ballGroundPathEnd.y,
+        ropeFlash: null,
+        isFreeHit: showFreeHitThisBall || ballScene.isFreeHitNext,
+      });
 
-        // Phase 1 (0 → 0.24): bowler runs in toward the crease.
-        const runInT = easeInOutQuad(clamp01(p / 0.24));
-        const bowlerY = lerp(BOWLER_START.y, BOWLER_RELEASE.y, runInT);
+      function tick(now) {
+        const p = Math.min(1, (now - startTime) / duration);
+        const frame = sampleBallScene(ballScene, p);
+        applyFrameToDom(frame);
 
-        // Phase 2 (0.22 → 0.46): ball travels down the pitch toward batter/stumps.
-        const pitchT = clamp01((p - 0.22) / 0.24);
-        // Phase 3 (0.46 → 0.90): post-contact travel depending on outcome.
-        const hitT = clamp01((p - 0.46) / 0.44);
-
-        let ballX = BOWLER_RELEASE.x;
-        let ballY = BOWLER_RELEASE.y;
-        let ballScale = 1;
-        let ballShadowOpacity = 0;
-        let batterY = BATTER_CREASE.y;
-        let stumpsOffsetX = 0;
-        let stumpsHot = false;
-        let showBurst = false;
-        let showOutcomeLabel = false;
-        const ballVisible = p >= 0.2;
-
-        if (p < 0.22) {
-          ballX = BOWLER_RELEASE.x;
-          ballY = bowlerY + 4;
-        } else if (p < 0.46) {
-          const eased = easeInOutQuad(pitchT);
-          ballX = lerp(BOWLER_RELEASE.x, anim.targetKind === 'wide-side' ? wideTarget.x - 16 : BATTER_CREASE.x, eased);
-          ballY = lerp(BOWLER_RELEASE.y, anim.targetKind === 'wide-side' ? wideTarget.y - 24 : BATTER_CREASE.y, eased);
-          ballScale = 1 + Math.sin(pitchT * Math.PI) * 0.2;
-        } else {
-          if (anim.targetKind === 'keeper') {
-            const e = easeOutCubic(hitT);
-            ballX = BATTER_CREASE.x;
-            ballY = lerp(BATTER_CREASE.y, KEEPER_POS.y - 4, e);
-            showOutcomeLabel = p >= 0.62;
-          } else if (anim.targetKind === 'wide-side') {
-            const e = easeOutCubic(hitT);
-            ballX = lerp(wideTarget.x - 16, wideTarget.x, e);
-            ballY = lerp(wideTarget.y - 24, wideTarget.y, e);
-            showOutcomeLabel = p >= 0.56;
-          } else if (anim.targetKind === 'stumps') {
-            ballX = BATTER_STUMPS.x + Math.sin(hitT * Math.PI * 2) * 14;
-            ballY = lerp(BATTER_CREASE.y, BATTER_STUMPS.y + 18, easeOutCubic(hitT));
-            stumpsHot = true;
-            stumpsOffsetX = p < 0.88 ? Math.sin(hitT * Math.PI * 8) * (1 - hitT) * 6 : 0;
-            showOutcomeLabel = p >= 0.58;
-          } else if (anim.targetKind === 'fielder' && fielder) {
-            const e = easeOutCubic(hitT);
-            ballX = lerp(BATTER_CREASE.x, fielder.x, e);
-            ballY = lerp(BATTER_CREASE.y, fielder.y, e);
-
-            // Batter runs between the stumps 1, 2, or 3 times.
-            const legs = anim.batterRunsBetweenStumps || 1;
-            const legProgress = hitT * legs;
-            const legIndex = Math.floor(legProgress);
-            const legFrac = legProgress - legIndex;
-            const goingUp = legIndex % 2 === 0;
-            const runEased = easeInOutQuad(Math.min(1, legFrac));
-            if (hitT < 1) {
-              batterY = goingUp
-                ? lerp(BATTER_CREASE.y, BOWLER_STUMPS.y + 8, runEased)
-                : lerp(BOWLER_STUMPS.y + 8, BATTER_CREASE.y, runEased);
-            } else {
-              batterY = legs % 2 === 1 ? BOWLER_STUMPS.y + 8 : BATTER_CREASE.y;
-            }
-            showOutcomeLabel = p >= 0.65;
-          } else if (anim.targetKind === 'boundary' && boundaryTarget) {
-            const e = easeOutCubic(hitT);
-            ballX = lerp(BATTER_CREASE.x, boundaryTarget.x, e);
-            ballY = lerp(BATTER_CREASE.y, boundaryTarget.y, e);
-            showBurst = p >= 0.82;
-            showOutcomeLabel = p >= 0.72;
-          } else if (anim.targetKind === 'boundary-arc' && boundaryTarget) {
-            const e = easeOutCubic(hitT);
-            ballX = lerp(BATTER_CREASE.x, boundaryTarget.x, e);
-            ballY = lerp(BATTER_CREASE.y, boundaryTarget.y, e);
-            const arcHeight = Math.sin(hitT * Math.PI);
-            ballScale = 1 + arcHeight * 1.45;
-            ballShadowOpacity = arcHeight * 0.45;
-            showBurst = p >= 0.82;
-            showOutcomeLabel = p >= 0.72;
-          }
+        if (
+          frame.showOutcome !== lastOutcome ||
+          frame.showBurst !== lastBurst ||
+          frame.ropeFlash !== lastRope
+        ) {
+          lastOutcome = frame.showOutcome;
+          lastBurst = frame.showBurst;
+          lastRope = frame.ropeFlash;
+          setOverlay({
+            label: ballScene.label,
+            tone: ballScene.tone,
+            extraLabel: ballScene.extraLabel,
+            showOutcome: frame.showOutcome,
+            showBurst: frame.showBurst,
+            burstX: ballScene.ballGroundPathEnd.x,
+            burstY: ballScene.ballGroundPathEnd.y,
+            ropeFlash: frame.ropeFlash,
+            isFreeHit: showFreeHitThisBall || ballScene.isFreeHitNext,
+          });
         }
 
-        setMotion({
-          bowlerX: BOWLER_START.x,
-          bowlerY,
-          batterY,
-          ballX,
-          ballY,
-          ballScale,
-          ballVisible,
-          ballShadowOpacity,
-          stumpsOffsetX,
-          stumpsHot,
-          showBurst,
-          showOutcomeLabel,
-          targetFielderIdx: fielderIdx,
-          activeAnim: anim,
-        });
-
         if (p < 1) {
-          rafRef.current = requestAnimationFrame(frame);
+          rafRef.current = requestAnimationFrame(tick);
         } else {
           rafRef.current = null;
+          setOverlay({
+            label: ballScene.label,
+            tone: ballScene.tone,
+            extraLabel: ballScene.extraLabel,
+            showOutcome: Boolean(ballScene.label),
+            showBurst: false,
+            burstX: ballScene.ballGroundPathEnd.x,
+            burstY: ballScene.ballGroundPathEnd.y,
+            ropeFlash: null,
+            isFreeHit: ballScene.isFreeHitNext,
+          });
         }
       }
 
-      rafRef.current = requestAnimationFrame(frame);
-    }, REPLAY_COALESCE_MS);
+      rafRef.current = requestAnimationFrame(tick);
+    }, REPLAY_BURST_MS);
 
     return () => {
-      if (coalesceRef.current !== null) {
-        clearTimeout(coalesceRef.current);
-        coalesceRef.current = null;
+      if (burstTimerRef.current !== null) {
+        clearTimeout(burstTimerRef.current);
+        burstTimerRef.current = null;
       }
     };
   }, [lastBall, liveBallSeq, showGround]);
 
-  const activeAnim = motion.activeAnim.type !== 'idle' ? motion.activeAnim : lastBallSummary;
-  const labelText = activeAnim.label;
-  const showLabel = motion.showOutcomeLabel || (Boolean(labelText) && !rafRef.current);
   const runsText =
     typeof totalRuns === 'number'
       ? `Latest total: ${totalRuns}/${totalWickets ?? 0}${overs ? ` (${overs} ov)` : ''}`
@@ -290,7 +305,14 @@ export default function CricketGroundView({ lastBall, liveBallSeq, totalRuns, to
   return (
     <section className="panel-card ground-card" aria-label="Cricket ground view">
       <div className="panel-header ground-header">
-        <h2 className="panel-title">Live Ground View</h2>
+        <div className="ground-title-group">
+          <h2 className="panel-title">Live Ground View</h2>
+          {overlay.isFreeHit && (
+            <span className="free-hit-badge" role="status">
+              FREE HIT
+            </span>
+          )}
+        </div>
         <button
           type="button"
           className="ground-toggle-btn"
@@ -301,9 +323,9 @@ export default function CricketGroundView({ lastBall, liveBallSeq, totalRuns, to
         </button>
       </div>
 
-      {/* Visually hidden live description for screen readers */}
+      {/* Visually hidden description of the last ball for screen readers */}
       <p className="sr-only" aria-live="polite" aria-atomic="true">
-        {lastBallSummary.description}
+        {scene.description}
       </p>
 
       {showGround && (
@@ -312,7 +334,7 @@ export default function CricketGroundView({ lastBall, liveBallSeq, totalRuns, to
             className="ground-svg"
             viewBox="0 0 600 360"
             role="img"
-            aria-label={`Top-down cricket ground showing ${lastBallSummary.description}`}
+            aria-label={`Top-down cricket ground: ${scene.description}`}
           >
             <defs>
               <clipPath id="ground-oval-clip">
@@ -349,13 +371,23 @@ export default function CricketGroundView({ lastBall, liveBallSeq, totalRuns, to
               />
             </g>
 
-            {/* Boundary rope */}
+            {/* Pavilion marker (walk-off / walk-in point for wickets) */}
+            <g transform={`translate(${PAVILION_POS.x}, ${PAVILION_POS.y})`}>
+              <rect x="-24" y="-12" width="48" height="20" rx="4" className="ground-pavilion" />
+              <text y="1" textAnchor="middle" className="ground-pavilion-label">
+                Pavilion
+              </text>
+            </g>
+
+            {/* Boundary rope (flashes blue on FOUR, green on SIX) */}
             <ellipse
               cx={GROUND_CENTER.x}
               cy={GROUND_CENTER.y}
               rx={BOUNDARY_RX}
               ry={BOUNDARY_RY}
-              className="ground-boundary-rope"
+              className={`ground-boundary-rope ${
+                overlay.ropeFlash ? `rope-flash-${overlay.ropeFlash}` : ''
+              }`}
             />
 
             {/* 30-yard circle */}
@@ -374,101 +406,163 @@ export default function CricketGroundView({ lastBall, liveBallSeq, totalRuns, to
 
             {/* Bowler end stumps */}
             <g className="ground-stumps">
-              <circle cx={BOWLER_STUMPS.x - 5} cy={BOWLER_STUMPS.y} r="1.8" />
-              <circle cx={BOWLER_STUMPS.x} cy={BOWLER_STUMPS.y} r="1.8" />
-              <circle cx={BOWLER_STUMPS.x + 5} cy={BOWLER_STUMPS.y} r="1.8" />
+              <circle cx={BOWLER_STUMPS.x - 5} cy={BOWLER_STUMPS.y} r="1.9" />
+              <circle cx={BOWLER_STUMPS.x} cy={BOWLER_STUMPS.y} r="1.9" />
+              <circle cx={BOWLER_STUMPS.x + 5} cy={BOWLER_STUMPS.y} r="1.9" />
             </g>
 
-            {/* Batter end stumps (flash red & shake on wicket) */}
+            {/* Batter end stumps + flying bails */}
+            <g ref={stumpsRef} className="ground-stumps">
+              <circle cx={BATTER_STUMPS.x - 5} cy={BATTER_STUMPS.y} r="2.2" />
+              <circle cx={BATTER_STUMPS.x} cy={BATTER_STUMPS.y} r="2.2" />
+              <circle cx={BATTER_STUMPS.x + 5} cy={BATTER_STUMPS.y} r="2.2" />
+              <g ref={bailLeftRef}>
+                <line
+                  x1={BATTER_STUMPS.x - 5}
+                  y1={BATTER_STUMPS.y - 3}
+                  x2={BATTER_STUMPS.x - 0.5}
+                  y2={BATTER_STUMPS.y - 3}
+                  className="ground-bail"
+                />
+              </g>
+              <g ref={bailRightRef}>
+                <line
+                  x1={BATTER_STUMPS.x + 0.5}
+                  y1={BATTER_STUMPS.y - 3}
+                  x2={BATTER_STUMPS.x + 5}
+                  y2={BATTER_STUMPS.y - 3}
+                  className="ground-bail"
+                />
+              </g>
+            </g>
+
+            {/* 9 Fielders (fielding team colour) */}
+            {FIELDER_POSITIONS.map((fielder, idx) => (
+              <g
+                key={fielder.id}
+                ref={(el) => {
+                  fielderRefs.current[idx] = el;
+                }}
+                transform={`translate(${fielder.x}, ${fielder.y})`}
+                className="ground-player"
+              >
+                <circle r="6" className="dot-fielder" />
+                <text y="16" textAnchor="middle" className="ground-label">
+                  {fielder.label}
+                </text>
+              </g>
+            ))}
+
+            {/* Bowler (fielding team colour with accent ring) */}
             <g
-              className={`ground-stumps ${motion.stumpsHot ? 'ground-stumps-hit' : ''}`}
-              transform={`translate(${motion.stumpsOffsetX}, 0)`}
+              ref={bowlerRef}
+              transform={`translate(${BOWLER_START.x}, ${BOWLER_START.y})`}
+              className="ground-player"
             >
-              <circle cx={BATTER_STUMPS.x - 5} cy={BATTER_STUMPS.y} r="2.1" />
-              <circle cx={BATTER_STUMPS.x} cy={BATTER_STUMPS.y} r="2.1" />
-              <circle cx={BATTER_STUMPS.x + 5} cy={BATTER_STUMPS.y} r="2.1" />
-            </g>
-
-            {/* 9 Fielders */}
-            {FIELDER_POSITIONS.map((fielder, idx) => {
-              const isHighlighted = idx === motion.targetFielderIdx && activeAnim.type === 'run';
-              return (
-                <g
-                  key={fielder.id}
-                  transform={`translate(${fielder.x}, ${fielder.y})`}
-                  className={`ground-player ${isHighlighted ? 'ground-player-active' : ''}`}
-                >
-                  <circle r="6" className="dot-fielder" />
-                  <text y="16" textAnchor="middle" className="ground-label">
-                    {fielder.label}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* Bowler */}
-            <g transform={`translate(${motion.bowlerX}, ${motion.bowlerY})`} className="ground-player">
-              <circle r="6.5" className="dot-bowler" />
+              <circle r="6.8" className="dot-fielder dot-role-ring" />
               <text y="-10" textAnchor="middle" className="ground-label">
                 Bowler
               </text>
             </g>
 
-            {/* Batter */}
-            <g transform={`translate(${BATTER_CREASE.x}, ${motion.batterY})`} className="ground-player">
-              <circle r="6.5" className="dot-batter" />
-              <text x="-11" y="3" textAnchor="end" className="ground-label ground-label-strong">
-                Batter
-              </text>
-            </g>
-
-            {/* Wicketkeeper */}
-            <g transform={`translate(${KEEPER_POS.x}, ${KEEPER_POS.y})`} className="ground-player">
-              <circle r="6" className="dot-keeper" />
+            {/* Wicketkeeper (fielding team colour) */}
+            <g
+              ref={keeperRef}
+              transform={`translate(${KEEPER_POS.x}, ${KEEPER_POS.y})`}
+              className="ground-player"
+            >
+              <circle r="6.2" className="dot-fielder" />
               <text y="16" textAnchor="middle" className="ground-label">
                 WK
               </text>
             </g>
 
-            {/* Boundary burst ring for 4 and 6 */}
-            {motion.showBurst && (activeAnim.type === 'four' || activeAnim.type === 'six') && (
-              <g transform={`translate(${motion.ballX || GROUND_CENTER.x}, ${motion.ballY || GROUND_CENTER.y})`}>
-                <circle
-                  r="24"
-                  className={`ground-burst burst-${activeAnim.type}`}
-                />
+            {/* Non-striker (batting team colour) */}
+            <g
+              ref={nonStrikerRef}
+              transform={`translate(${NON_STRIKER_CREASE.x}, ${NON_STRIKER_CREASE.y})`}
+              className="ground-player"
+            >
+              <circle r="6" className="dot-batter" />
+              <text x="-11" y="3" textAnchor="end" className="ground-label">
+                Non-str.
+              </text>
+            </g>
+
+            {/* Incoming new batter (shown during wicket walk-in) */}
+            <g
+              ref={newBatterRef}
+              transform={`translate(${PAVILION_POS.x}, ${PAVILION_POS.y})`}
+              opacity="0"
+              className="ground-player"
+            >
+              <circle r="6.4" className="dot-batter" />
+              <text x="10" y="3" textAnchor="start" className="ground-label">
+                New
+              </text>
+            </g>
+
+            {/* Striker + rotating bat (batting team colour) */}
+            <g
+              ref={batterRef}
+              transform={`translate(${BATTER_CREASE.x}, ${BATTER_CREASE.y})`}
+              className="ground-player"
+            >
+              <g ref={batRef} transform="rotate(-18)">
+                <rect x="4" y="-2" width="13" height="3.6" rx="1.6" className="ground-bat" />
+              </g>
+              <circle ref={batterCircleRef} r="6.5" className="dot-batter" />
+              <text x="-11" y="3" textAnchor="end" className="ground-label ground-label-strong">
+                Striker
+              </text>
+            </g>
+
+            {/* Boundary burst ring for FOUR and SIX */}
+            {overlay.showBurst && (overlay.tone === 'four' || overlay.tone === 'six') && (
+              <g transform={`translate(${overlay.burstX}, ${overlay.burstY})`}>
+                <circle r="24" className={`ground-burst burst-${overlay.tone}`} />
               </g>
             )}
 
-            {/* Ball shadow (visible during high arc for SIX) */}
-            {motion.ballVisible && motion.ballShadowOpacity > 0.02 && (
-              <ellipse
-                cx={motion.ballX}
-                cy={motion.ballY + 12}
-                rx={5 * motion.ballScale}
-                ry={3 * motion.ballScale}
-                fill={`rgba(0,0,0,${motion.ballShadowOpacity.toFixed(2)})`}
-              />
-            )}
+            {/* Ball ground shadow (high arc for SIX) */}
+            <ellipse
+              ref={shadowRef}
+              rx="5"
+              ry="3"
+              opacity="0"
+              transform={`translate(${BOWLER_START.x}, ${BOWLER_START.y + 12})`}
+              fill="rgba(0,0,0,0.45)"
+            />
 
             {/* Moving ball */}
-            {motion.ballVisible && (
-              <circle
-                cx={motion.ballX}
-                cy={motion.ballY}
-                r={4.2 * motion.ballScale}
-                className="ground-ball"
-              />
-            )}
+            <circle
+              ref={ballRef}
+              r="4.2"
+              opacity="0"
+              transform={`translate(${BOWLER_START.x}, ${BOWLER_START.y})`}
+              className="ground-ball"
+            />
           </svg>
 
-          {/* Outcome label overlay (FOUR, SIX, WICKET, DOT, WD, NB, 1-3 RUNS) */}
-          {showLabel && labelText && (
-            <div className={`ground-outcome outcome-${activeAnim.tone}`} aria-hidden="true">
-              {activeAnim.extraLabel && activeAnim.type === 'wicket' && (
-                <span className="ground-extra-chip">{activeAnim.extraLabel}</span>
+          {/* Team legend */}
+          <div className="ground-legend" aria-hidden="true">
+            <span className="legend-item">
+              <span className="legend-dot dot-legend-bat" />
+              Batting
+            </span>
+            <span className="legend-item">
+              <span className="legend-dot dot-legend-field" />
+              Fielding
+            </span>
+          </div>
+
+          {/* Outcome badge */}
+          {overlay.showOutcome && overlay.label && (
+            <div className={`ground-outcome outcome-${overlay.tone}`} aria-hidden="true">
+              {overlay.extraLabel && overlay.tone === 'wicket' && (
+                <span className="ground-extra-chip">{overlay.extraLabel}</span>
               )}
-              <span>{labelText}</span>
+              <span>{overlay.label}</span>
             </div>
           )}
         </div>
@@ -477,8 +571,8 @@ export default function CricketGroundView({ lastBall, liveBallSeq, totalRuns, to
       <div className="ground-footer">
         <span className="ground-runs-text">{runsText}</span>
         {lastBall && (
-          <span className={`ground-last-chip tone-${lastBallSummary.tone}`}>
-            #{lastBall.seq} · {lastBallSummary.label}
+          <span className={`ground-last-chip tone-${scene.tone}`}>
+            #{lastBall.seq} · {scene.label}
           </span>
         )}
       </div>

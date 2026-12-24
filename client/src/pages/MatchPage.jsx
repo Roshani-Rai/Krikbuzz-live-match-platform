@@ -105,19 +105,19 @@ export default function MatchPage({
 
   const mergeBalls = useCallback((incoming, { animate = false } = {}) => {
     if (!incoming || incoming.length === 0) return;
+    // Compute latestSeq synchronously BEFORE setBalls so React batching never drops it.
     let latestSeq = null;
+    for (const ball of incoming) {
+      if (typeof ball.seq === 'number' && ball.seq > lastSeqRef.current) {
+        lastSeqRef.current = ball.seq;
+        latestSeq = ball.seq;
+      }
+    }
     setBalls((prev) => {
       const bySeq = new Map(prev.map((b) => [b.seq, b]));
       for (const ball of incoming) {
         if (typeof ball.seq !== 'number') continue;
-        const isBrandNew = !bySeq.has(ball.seq);
         bySeq.set(ball.seq, ball);
-        if (ball.seq > lastSeqRef.current) {
-          lastSeqRef.current = ball.seq;
-          if (isBrandNew) {
-            latestSeq = ball.seq;
-          }
-        }
       }
       return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
     });

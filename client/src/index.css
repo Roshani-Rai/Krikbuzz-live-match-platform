@@ -2434,6 +2434,25 @@ body {
   margin-bottom: 0;
 }
 
+.ground-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.free-hit-badge {
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  border: 1px solid var(--warn-border);
+  white-space: nowrap;
+}
+
 .ground-toggle-btn {
   min-height: 36px;
   padding: 4px 12px;
@@ -2486,6 +2505,41 @@ body {
   fill: none;
   stroke: rgba(241, 245, 249, 0.85);
   stroke-width: 3;
+  transition: stroke 0.16s ease, stroke-width 0.16s ease;
+}
+
+.rope-flash-four {
+  stroke: var(--info);
+  stroke-width: 5.5;
+}
+
+.rope-flash-six {
+  stroke: var(--accent);
+  stroke-width: 6;
+}
+
+.ground-pavilion {
+  fill: rgba(15, 29, 48, 0.82);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.ground-pavilion-label {
+  font-size: 7.5px;
+  font-weight: 700;
+  fill: #e2e8f0;
+}
+
+.ground-bail {
+  stroke: #fef08a;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.ground-bat {
+  fill: #e2c799;
+  stroke: #78350f;
+  stroke-width: 0.8;
 }
 
 .ground-inner-circle {
@@ -2524,15 +2578,9 @@ body {
   stroke-width: 1.4;
 }
 
-.ground-player-active .dot-fielder {
-  fill: var(--warn);
-  stroke-width: 2.2;
-}
-
-.dot-bowler {
-  fill: var(--warn);
-  stroke: #ffffff;
-  stroke-width: 1.5;
+.dot-role-ring {
+  stroke: #fde68a;
+  stroke-width: 2;
 }
 
 .dot-batter {
@@ -2541,10 +2589,46 @@ body {
   stroke-width: 1.6;
 }
 
-.dot-keeper {
-  fill: #a78bfa;
+.dot-batter-out {
+  fill: var(--live);
   stroke: #ffffff;
-  stroke-width: 1.4;
+}
+
+.ground-legend {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+  border-radius: var(--r-pill);
+  background: rgba(7, 16, 28, 0.78);
+  color: #f8fafc;
+  font-size: 0.66rem;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid #ffffff;
+}
+
+.dot-legend-bat {
+  background: var(--accent);
+}
+
+.dot-legend-field {
+  background: var(--info);
 }
 
 .ground-label {
