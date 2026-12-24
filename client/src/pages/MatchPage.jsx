@@ -114,6 +114,7 @@ export default function MatchPage({
   );
   const [lastSavedAt, setLastSavedAt] = useState(() => loadScorecardSnapshot()?.updatedAt || null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState(() => Date.now());
+  const [snapshotNotice, setSnapshotNotice] = useState('');
 
   const lastSeqRef = useRef(0);
   const wsControllerRef = useRef(null);
@@ -336,7 +337,27 @@ export default function MatchPage({
         setWsState(status);
       },
       onMessage: (msg) => {
-        if (msg.type === 'ball') {
+        if (msg.type === 'snapshot') {
+          const snapshotBalls = Array.isArray(msg.lastBalls) ? msg.lastBalls : [];
+          let maxSeq = lastSeqRef.current;
+          for (const b of snapshotBalls) {
+            if (typeof b.seq === 'number' && b.seq > maxSeq) {
+              maxSeq = b.seq;
+            }
+          }
+          if (typeof msg.oldestSeq === 'number' && msg.oldestSeq - 1 > maxSeq) {
+            maxSeq = msg.oldestSeq - 1;
+          }
+          lastSeqRef.current = maxSeq;
+          setBalls(snapshotBalls);
+          if (msg.scoreboard) {
+            setMatch((prev) => (prev ? { ...prev, scorecard: msg.scoreboard } : prev));
+          }
+          setLastUpdatedAt(Date.now());
+          if (msg.missed) {
+            setSnapshotNotice('You were away for a while. Showing the latest match state.');
+          }
+        } else if (msg.type === 'ball') {
           mergeBalls([msg], { animate: true });
         } else if (msg.type === 'leaderboard' && Array.isArray(msg.leaderboard)) {
           setLeaderboard(msg.leaderboard);
@@ -614,8 +635,8 @@ export default function MatchPage({
         </div>
       </header>
 
-      {/* Offline / Reconnecting / Boot error banner */}
-      {(isOffline || wsState === 'reconnecting' || bootError) && (
+      {/* Offline / Reconnecting / Snapshot / Boot error banner */}
+      {(isOffline || wsState === 'reconnecting' || snapshotNotice || bootError) && (
         <div className="global-banner-wrap">
           {isOffline && (
             <div className="global-banner banner-warn" role="status" aria-live="polite">
@@ -625,6 +646,11 @@ export default function MatchPage({
           {!isOffline && wsState === 'reconnecting' && (
             <div className="global-banner banner-warn" role="status" aria-live="polite">
               Reconnecting… (attempt {reconnectAttempt}). Missed balls after #{lastSeqRef.current} will catch up automatically.
+            </div>
+          )}
+          {!isOffline && snapshotNotice && (
+            <div className="global-banner banner-warn" role="status" aria-live="polite">
+              {snapshotNotice}
             </div>
           )}
           {bootError && (

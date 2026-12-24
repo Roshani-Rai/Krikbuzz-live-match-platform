@@ -25,6 +25,7 @@ import {
 } from './services/redisBus.js';
 import { setDefaultChatRateLimiter } from './services/chatService.js';
 import { initWebPush } from './services/pushService.js';
+import { startRetentionScheduler } from './services/retentionService.js';
 import {
   AUTH_RESET_RATE_LIMIT_MAX,
   AUTH_RESET_RATE_LIMIT_WINDOW_MS,
@@ -129,12 +130,17 @@ async function start() {
     console.log(`[${instanceId}] Simulator STANDBY — another instance holds the Redis lock.`);
   }
 
+  const retentionScheduler = startRetentionScheduler({
+    isLeader: () => leaderElector.isLeader,
+  });
+
   server.listen(port, () => {
     console.log(`[${instanceId}] Krikbuzz Live listening on http://localhost:${port}`);
     console.log(`[${instanceId}] WebSocket hub listening on ws://localhost:${port}/ws`);
   });
 
   async function shutdown() {
+    retentionScheduler.stop();
     await leaderElector.stop();
     if (simulator) {
       simulator.stop();

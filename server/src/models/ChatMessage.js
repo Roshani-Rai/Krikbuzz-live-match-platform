@@ -36,6 +36,14 @@ const chatMessageSchema = new mongoose.Schema(
 // Supports fast retrieval of the latest 50 messages for a match.
 chatMessageSchema.index({ matchId: 1, createdAt: -1 });
 
+// TTL index automatically deletes chat messages after CHAT_RETENTION_HOURS (default 24h).
+const chatRetentionHours = Number.parseFloat((process.env.CHAT_RETENTION_HOURS || '24').trim());
+const chatExpireSeconds = Math.max(
+  60,
+  Math.round((Number.isFinite(chatRetentionHours) && chatRetentionHours > 0 ? chatRetentionHours : 24) * 3600)
+);
+chatMessageSchema.index({ createdAt: 1 }, { expireAfterSeconds: chatExpireSeconds });
+
 export function toPublicChatMessage(doc) {
   return {
     id: doc._id.toString(),

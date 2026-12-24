@@ -83,6 +83,9 @@ ballSchema.index({ matchId: 1, seq: 1 }, { unique: true });
 // Supports fast per-cycle / per-innings scorecard lookups.
 ballSchema.index({ matchId: 1, cycle: 1, innings: 1, seq: 1 });
 
+// Supports fast retention queries filtering by matchId + cycle.
+ballSchema.index({ matchId: 1, cycle: 1 });
+
 export function toPublicBall(ball) {
   return {
     matchId: ball.matchId,

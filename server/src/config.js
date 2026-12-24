@@ -44,6 +44,21 @@ export function getPort() {
   return Number.isNaN(parsed) || parsed <= 0 ? 5000 : parsed;
 }
 
+export function getBallRetentionHours() {
+  const parsed = Number.parseFloat((process.env.BALL_RETENTION_HOURS || '48').trim());
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 48;
+}
+
+export function getChatRetentionHours() {
+  const parsed = Number.parseFloat((process.env.CHAT_RETENTION_HOURS || '24').trim());
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 24;
+}
+
+export function getDbSizeLimitMb() {
+  const parsed = Number.parseFloat((process.env.DB_SIZE_LIMIT_MB || '512').trim());
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 512;
+}
+
 export function getAppUrl() {
   const raw = (process.env.APP_URL || '').trim();
   if (raw) {

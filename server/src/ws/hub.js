@@ -4,6 +4,7 @@ import { getJwtSecret } from '../config.js';
 import { User, toPublicUser } from '../models/User.js';
 import { Match } from '../models/Match.js';
 import { Ball, toPublicBall } from '../models/Ball.js';
+import { computeMatchScorecards } from '../scorecard.js';
 import { ballEvents } from '../services/ballService.js';
 import { predictionEvents } from '../services/predictionService.js';
 import { chatEvents } from '../services/chatService.js';
@@ -69,6 +70,20 @@ export function attachWebSocketHub(
       Ball.find({ matchId, seq: { $gt: since } })
         .sort({ seq: 1 })
         .lean(),
+    loadOldestBall = (matchId) =>
+      Ball.findOne({ matchId }).sort({ seq: 1 }).select('seq').lean(),
+    loadSnapshotData = async (matchId) => {
+      const [matchDoc, latestDesc] = await Promise.all([
+        Match.findById(matchId).lean(),
+        Ball.find({ matchId }).sort({ seq: -1 }).limit(50).lean(),
+      ]);
+      const lastBalls = latestDesc.reverse().map(toPublicBall);
+      const cycle = matchDoc?.cycle || (lastBalls.at(-1)?.cycle ?? 1);
+      const innings = matchDoc?.innings || (lastBalls.at(-1)?.innings ?? 1);
+      const cycleBalls = lastBalls.filter((b) => b.cycle === cycle);
+      const scoreboard = computeMatchScorecards(cycleBalls, cycle, innings);
+      return { scoreboard, lastBalls };
+    },
   } = {}
 ) {
   const wss = new WebSocketServer({ noServer: true });
@@ -145,20 +160,57 @@ export function attachWebSocketHub(
     });
 
     try {
-      // Step (2): Read all missed balls with seq > since from MongoDB and send them in order.
-      const missedDocs = await loadMissedBalls(matchId, since);
+      const sentSeqs = new Set();
+
+      // Check if the client's `since` falls behind the retained window (oldest stored ball).
+      const oldestBall = await loadOldestBall(matchId);
       if (ws.readyState !== WebSocket.OPEN) {
         removeClient(client);
         return;
       }
 
-      const sentSeqs = new Set();
-      for (const doc of missedDocs) {
-        const publicBall = toPublicBall(doc);
-        if (publicBall.seq > client.lastSentSeq && !sentSeqs.has(publicBall.seq)) {
-          sentSeqs.add(publicBall.seq);
-          client.lastSentSeq = publicBall.seq;
-          sendJson(ws, JSON.stringify(formatBallMessage(publicBall)));
+      if (oldestBall && oldestBall.seq > 1 && since < oldestBall.seq - 1) {
+        const { scoreboard, lastBalls } = await loadSnapshotData(matchId);
+        if (ws.readyState !== WebSocket.OPEN) {
+          removeClient(client);
+          return;
+        }
+
+        for (const ball of lastBalls) {
+          sentSeqs.add(ball.seq);
+          if (ball.seq > client.lastSentSeq) {
+            client.lastSentSeq = ball.seq;
+          }
+        }
+        if (oldestBall.seq - 1 > client.lastSentSeq) {
+          client.lastSentSeq = oldestBall.seq - 1;
+        }
+
+        sendJson(
+          ws,
+          JSON.stringify({
+            type: 'snapshot',
+            scoreboard,
+            lastBalls,
+            missed: true,
+            oldestSeq: oldestBall.seq,
+          })
+        );
+      } else {
+        // Step (2): Normal gap-free replay — read all missed balls with seq > since in order.
+        const missedDocs = await loadMissedBalls(matchId, since);
+        if (ws.readyState !== WebSocket.OPEN) {
+          removeClient(client);
+          return;
+        }
+
+        for (const doc of missedDocs) {
+          const publicBall = toPublicBall(doc);
+          if (publicBall.seq > client.lastSentSeq && !sentSeqs.has(publicBall.seq)) {
+            sentSeqs.add(publicBall.seq);
+            client.lastSentSeq = publicBall.seq;
+            sendJson(ws, JSON.stringify(formatBallMessage(publicBall)));
+          }
         }
       }
 

@@ -7,6 +7,7 @@ import authRoutes from './routes/auth.js';
 import matchRoutes from './routes/matches.js';
 import pushRoutes from './routes/push.js';
 import { getGoogleClientId } from './config.js';
+import { getAdminStats } from './services/retentionService.js';
 import { requireAuth, requireAdmin } from './middleware/auth.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -42,6 +43,15 @@ export function createApp({ serveStatic = true, clientDistPath = DEFAULT_CLIENT_
   // Server-enforced admin check route (used to verify requireAuth + requireAdmin).
   app.get('/api/admin/check', requireAuth, requireAdmin, (req, res) => {
     res.status(200).json({ status: 'ok', user: req.user });
+  });
+
+  app.get('/api/admin/stats', requireAuth, requireAdmin, async (_req, res, next) => {
+    try {
+      const stats = await getAdminStats();
+      return res.status(200).json(stats);
+    } catch (err) {
+      return next(err);
+    }
   });
 
   app.use('/api', (_req, res) => {
