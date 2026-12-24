@@ -18,6 +18,7 @@ import ChatPanel from '../components/ChatPanel.jsx';
 import AskMatchCard from '../components/AskMatchCard.jsx';
 import InningsSummaryCard from '../components/InningsSummaryCard.jsx';
 import WicketAlertsButton from '../components/WicketAlertsButton.jsx';
+import CricketGroundView from '../components/CricketGroundView.jsx';
 import { FeedSkeleton, ScoreboardSkeleton } from '../components/Skeletons.jsx';
 import {
   IconAsk,
@@ -823,6 +824,15 @@ export default function MatchPage({
 
               {/* Latest Innings Summary (kept visible until a newer one arrives) */}
               <InningsSummaryCard summary={inningsSummary} />
+
+              {/* Animated top-down cricket ground above the ball-by-ball feed */}
+              <CricketGroundView
+                lastBall={latestBall}
+                liveBallSeq={newestBallSeq}
+                totalRuns={sc.current.runs}
+                totalWickets={sc.current.wickets}
+                overs={sc.current.overs}
+              />
 
               {/* Ball-by-ball Feed Card */}
               <section className="panel-card feed-card" aria-labelledby="feed-heading">

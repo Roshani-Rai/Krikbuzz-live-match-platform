@@ -2325,6 +2325,309 @@ body {
 }
 
 /* ==========================================================================
+   Animated Cricket Ground View
+   ========================================================================== */
+
+.ground-card {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.ground-header {
+  margin-bottom: 0;
+}
+
+.ground-toggle-btn {
+  min-height: 36px;
+  padding: 4px 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ground-toggle-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.ground-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 5 / 3;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.ground-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ground-outer {
+  fill: #0d2b1d;
+}
+
+.ground-turf-a {
+  fill: #155c37;
+}
+
+.ground-turf-b {
+  fill: #1a6b41;
+}
+
+.ground-boundary-rope {
+  fill: none;
+  stroke: rgba(241, 245, 249, 0.85);
+  stroke-width: 3;
+}
+
+.ground-inner-circle {
+  fill: none;
+  stroke: rgba(241, 245, 249, 0.55);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 5;
+}
+
+.ground-pitch {
+  fill: #c8a878;
+  stroke: #9c7e52;
+  stroke-width: 1;
+}
+
+.ground-crease {
+  stroke: rgba(255, 255, 255, 0.9);
+  stroke-width: 1.5;
+}
+
+.ground-stumps circle {
+  fill: #fde68a;
+  stroke: #78350f;
+  stroke-width: 0.7;
+}
+
+.ground-stumps-hit circle {
+  fill: var(--live);
+  stroke: #ffffff;
+  stroke-width: 1;
+}
+
+.dot-fielder {
+  fill: var(--info);
+  stroke: #ffffff;
+  stroke-width: 1.4;
+}
+
+.ground-player-active .dot-fielder {
+  fill: var(--warn);
+  stroke-width: 2.2;
+}
+
+.dot-bowler {
+  fill: var(--warn);
+  stroke: #ffffff;
+  stroke-width: 1.5;
+}
+
+.dot-batter {
+  fill: var(--accent);
+  stroke: #ffffff;
+  stroke-width: 1.6;
+}
+
+.dot-keeper {
+  fill: #a78bfa;
+  stroke: #ffffff;
+  stroke-width: 1.4;
+}
+
+.ground-label {
+  font-size: 9px;
+  font-weight: 700;
+  fill: rgba(248, 250, 252, 0.95);
+  paint-order: stroke;
+  stroke: rgba(7, 16, 28, 0.78);
+  stroke-width: 2.4px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.ground-label-strong {
+  font-size: 9.5px;
+}
+
+.ground-ball {
+  fill: #f8fafc;
+  stroke: #0f172a;
+  stroke-width: 1.1;
+}
+
+.ground-burst {
+  fill: none;
+  stroke-width: 4;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: groundBurst 0.45s ease-out forwards;
+}
+
+.burst-four {
+  stroke: var(--info);
+}
+
+.burst-six {
+  stroke: var(--accent);
+}
+
+@keyframes groundBurst {
+  from {
+    opacity: 0.95;
+    transform: scale(0.4);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+.ground-outcome {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-md);
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  pointer-events: none;
+  box-shadow: var(--shadow-md);
+  border: 1.5px solid transparent;
+  background: rgba(7, 16, 28, 0.88);
+  color: #f8fafc;
+}
+
+.outcome-four {
+  color: var(--ball-4-fg);
+  border-color: var(--ball-4-border);
+  background: rgba(15, 29, 48, 0.92);
+}
+
+.outcome-six {
+  color: var(--ball-6-fg);
+  border-color: var(--ball-6-border);
+  background: rgba(15, 29, 48, 0.92);
+}
+
+.outcome-wicket {
+  color: var(--ball-w-fg);
+  border-color: var(--ball-w-border);
+  background: rgba(45, 10, 14, 0.92);
+}
+
+.outcome-extra {
+  color: var(--ball-ex-fg);
+  border-color: var(--ball-ex-border);
+  background: rgba(45, 30, 8, 0.92);
+}
+
+.outcome-dot {
+  color: var(--ball-dot-fg);
+  border-color: var(--ball-dot-border);
+}
+
+.outcome-run {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.ground-extra-chip {
+  padding: 2px 6px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-xs);
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  border: 1px solid var(--warn-border);
+}
+
+.ground-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.ground-runs-text {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ground-last-chip {
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-xs);
+  font-weight: 800;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.ground-last-chip.tone-four {
+  background: var(--ball-4-bg);
+  color: var(--ball-4-fg);
+  border-color: var(--ball-4-border);
+}
+
+.ground-last-chip.tone-six {
+  background: var(--ball-6-bg);
+  color: var(--ball-6-fg);
+  border-color: var(--ball-6-border);
+}
+
+.ground-last-chip.tone-wicket {
+  background: var(--ball-w-bg);
+  color: var(--ball-w-fg);
+  border-color: var(--ball-w-border);
+}
+
+.ground-last-chip.tone-extra {
+  background: var(--ball-ex-bg);
+  color: var(--ball-ex-fg);
+  border-color: var(--ball-ex-border);
+}
+
+.ground-last-chip.tone-dot {
+  background: var(--ball-dot-bg);
+  color: var(--ball-dot-fg);
+  border-color: var(--ball-dot-border);
+}
+
+@media (prefers-color-scheme: light) {
+  .ground-outer {
+    fill: #1b4332;
+  }
+
+  .ground-outcome {
+    background: rgba(15, 23, 42, 0.9);
+  }
+}
+
+/* ==========================================================================
    Reduced Motion Preference
    ========================================================================== */
 
