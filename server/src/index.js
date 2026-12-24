@@ -24,6 +24,7 @@ import {
   createRedisRateLimiter,
 } from './services/redisBus.js';
 import { setDefaultChatRateLimiter } from './services/chatService.js';
+import { initWebPush } from './services/pushService.js';
 import {
   AUTH_RESET_RATE_LIMIT_MAX,
   AUTH_RESET_RATE_LIMIT_WINDOW_MS,
@@ -61,6 +62,7 @@ async function start() {
   }
 
   const instanceId = getInstanceId();
+  initWebPush();
   const redisUrl = getRedisUrl();
   const bus = createRedisBus({ redisUrl, instanceId });
 

@@ -1,7 +1,13 @@
 const CACHE_VERSION = '__SW_CACHE_VERSION__';
 const APP_CACHE = `krikbuzz-shell-${CACHE_VERSION}`;
 const DATA_CACHE = `krikbuzz-data-${CACHE_VERSION}`;
-const PRECACHE_ASSETS = __PRECACHE_ASSETS__;
+let PRECACHE_ASSETS = [];
+try {
+  PRECACHE_ASSETS = __PRECACHE_ASSETS__;
+} catch {
+  // Dev server serves sw.js unbuilt; skip precache so push notifications still work.
+  PRECACHE_ASSETS = [];
+}
 
 const MATCHES_LIST_RE = /^\/api\/matches\/?$/;
 const MATCH_BALLS_RE = /^\/api\/matches\/[^/]+\/balls\/?$/;
@@ -43,12 +49,11 @@ function classifyRequest(request) {
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches
-      .open(APP_CACHE)
-      .then((cache) => cache.addAll(PRECACHE_ASSETS))
-      .then(() => self.skipWaiting())
-  );
+  const work =
+    Array.isArray(PRECACHE_ASSETS) && PRECACHE_ASSETS.length > 0
+      ? caches.open(APP_CACHE).then((cache) => cache.addAll(PRECACHE_ASSETS))
+      : Promise.resolve();
+  event.waitUntil(work.then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {

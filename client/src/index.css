@@ -2137,6 +2137,29 @@ body {
   border-color: var(--accent);
 }
 
+.bell-test-btn {
+  min-height: 36px;
+  padding: 5px 11px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--info-border);
+  background: var(--info-soft);
+  color: var(--info-text);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.bell-test-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.bell-test-btn:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
 .bell-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;

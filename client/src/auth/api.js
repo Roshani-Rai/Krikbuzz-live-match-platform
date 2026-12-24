@@ -164,7 +164,14 @@ export function getInningsSummaryApi(matchId, innings) {
 }
 
 export function getVapidPublicKeyApi() {
-  return request('/api/push/vapid-public-key');
+  return request('/api/push/public-key');
+}
+
+export function sendTestPushApi() {
+  return request('/api/push/test', {
+    method: 'POST',
+    auth: true,
+  });
 }
 
 export function subscribePushApi(matchId, subscription) {

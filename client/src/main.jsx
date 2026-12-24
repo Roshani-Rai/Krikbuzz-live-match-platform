@@ -3,11 +3,15 @@ import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import './index.css';
 
-// Register the service worker ONLY in production builds so dev HMR is never cached.
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+// Register the service worker in production builds and on localhost so Web Push works everywhere.
+const isLocalhost =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+if ((import.meta.env.PROD || isLocalhost) && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {
-      // Ignore registration errors in restricted browsers.
+    navigator.serviceWorker.register('/sw.js').catch((err) => {
+      console.warn('Service worker registration failed:', err?.message || err);
     });
   });
 }

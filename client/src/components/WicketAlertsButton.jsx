@@ -1,55 +1,106 @@
 import { useEffect, useState } from 'react';
 import {
   getVapidPublicKeyApi,
+  sendTestPushApi,
   subscribePushApi,
   unsubscribePushApi,
 } from '../auth/api.js';
 import { isPushSupported, urlBase64ToUint8Array } from '../utils/webPush.js';
 import { IconBell, IconBellOff } from './Icons.jsx';
 
+async function ensureActiveServiceWorker(timeoutMs = 10_000) {
+  let reg = await navigator.serviceWorker.getRegistration('/sw.js');
+  if (!reg) {
+    reg = await navigator.serviceWorker.register('/sw.js');
+  }
+  const readyPromise = navigator.serviceWorker.ready;
+  const timeoutPromise = new Promise((_, reject) =>
+    setTimeout(() => reject(new Error('Service worker took too long to activate.')), timeoutMs)
+  );
+  return Promise.race([readyPromise, timeoutPromise]);
+}
+
 export default function WicketAlertsButton({ matchId, user, isOffline = false }) {
   const supported = isPushSupported();
-  const [status, setStatus] = useState('off'); // 'off' | 'on' | 'denied' | 'busy'
+  const [status, setStatus] = useState(() => {
+    if (!supported) return 'unsupported';
+    if (typeof window !== 'undefined' && window.Notification?.permission === 'denied') {
+      return 'denied';
+    }
+    return 'off';
+  }); // 'off' | 'on' | 'denied' | 'unsupported' | 'error' | 'busy'
+  const [errorReason, setErrorReason] = useState('');
   const [message, setMessage] = useState('');
+  const [testing, setTesting] = useState(false);
 
+  // Always sync UI state from the real browser subscription on load.
   useEffect(() => {
-    if (!supported || !user) return;
+    if (!supported) {
+      setStatus('unsupported');
+      return;
+    }
+    if (!user) return;
     if (window.Notification.permission === 'denied') {
       setStatus('denied');
       return;
     }
 
     let cancelled = false;
-    navigator.serviceWorker.getRegistration('/sw.js').then(async (reg) => {
-      if (!reg || cancelled) return;
-      const existing = await reg.pushManager.getSubscription();
-      if (!cancelled) {
-        setStatus(existing ? 'on' : 'off');
+    async function syncSubscription() {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration('/sw.js');
+        if (!reg) {
+          if (!cancelled) setStatus('off');
+          return;
+        }
+        const existing = await reg.pushManager.getSubscription();
+        if (!cancelled) {
+          setStatus(existing ? 'on' : 'off');
+          setErrorReason('');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setErrorReason(err?.message || 'Unable to check subscription');
+          setStatus('error');
+        }
       }
-    }).catch(() => {});
+    }
 
+    syncSubscription();
     return () => {
       cancelled = true;
     };
   }, [supported, user]);
 
-  if (!supported || !user || !matchId) {
+  if (!user || !matchId) {
     return null;
+  }
+
+  if (!supported) {
+    return (
+      <div className="alert-bell-wrap">
+        <button type="button" className="bell-btn" disabled aria-label="Push alerts not supported">
+          <IconBellOff size={15} />
+          <span>Not supported</span>
+        </button>
+      </div>
+    );
   }
 
   async function handleToggle() {
     if (isOffline || status === 'busy') return;
     setMessage('');
+    setErrorReason('');
 
     if (window.Notification.permission === 'denied') {
       setStatus('denied');
-      setMessage('Notifications are blocked. Enable them in your browser settings.');
+      setMessage('Blocked in browser settings. Enable notifications for this site to turn on alerts.');
       return;
     }
 
     setStatus('busy');
     try {
-      const reg = await navigator.serviceWorker.ready;
+      const reg = await ensureActiveServiceWorker();
       const existing = await reg.pushManager.getSubscription();
 
       if (existing) {
@@ -65,7 +116,7 @@ export default function WicketAlertsButton({ matchId, user, isOffline = false })
         setStatus(permission === 'denied' ? 'denied' : 'off');
         setMessage(
           permission === 'denied'
-            ? 'Notifications denied. Enable them in your browser settings.'
+            ? 'Blocked in browser settings.'
             : 'Notification permission was dismissed.'
         );
         return;
@@ -73,8 +124,9 @@ export default function WicketAlertsButton({ matchId, user, isOffline = false })
 
       const vapid = await getVapidPublicKeyApi();
       if (!vapid?.enabled || !vapid?.publicKey) {
-        setStatus('off');
-        setMessage('Push alerts are not configured on the server yet (missing VAPID keys).');
+        const reason = vapid?.reason || 'Server VAPID keys are missing or invalid';
+        setErrorReason(reason);
+        setStatus('error');
         return;
       }
 
@@ -85,10 +137,26 @@ export default function WicketAlertsButton({ matchId, user, isOffline = false })
 
       await subscribePushApi(matchId, subscription.toJSON());
       setStatus('on');
+      setErrorReason('');
       setMessage('Wicket alerts enabled!');
     } catch (err) {
-      setStatus('off');
-      setMessage(err.message || 'Could not update wicket alerts.');
+      const reason = err?.message || 'Could not update wicket alerts';
+      setErrorReason(reason);
+      setStatus('error');
+    }
+  }
+
+  async function handleSendTest() {
+    if (isOffline || testing || status !== 'on') return;
+    setTesting(true);
+    setMessage('');
+    try {
+      await sendTestPushApi();
+      setMessage('Test alert sent! Check your notifications.');
+    } catch (err) {
+      setMessage(`Error: ${err?.message || 'Could not send test alert.'}`);
+    } finally {
+      setTesting(false);
     }
   }
 
@@ -96,23 +164,29 @@ export default function WicketAlertsButton({ matchId, user, isOffline = false })
     status === 'on'
       ? 'Alerts on'
       : status === 'denied'
-      ? 'Alerts blocked'
+      ? 'Blocked in browser settings'
+      : status === 'error'
+      ? `Error: ${errorReason}`
       : status === 'busy'
       ? 'Updating…'
-      : 'Wicket alerts';
+      : 'Alerts off';
 
   return (
     <div className="alert-bell-wrap">
       <button
         type="button"
-        className={`bell-btn ${status === 'on' ? 'bell-btn-on' : ''} ${status === 'denied' ? 'bell-btn-denied' : ''}`}
+        className={`bell-btn ${status === 'on' ? 'bell-btn-on' : ''} ${
+          status === 'denied' || status === 'error' ? 'bell-btn-denied' : ''
+        }`}
         aria-pressed={status === 'on'}
         aria-label={
           status === 'on'
-            ? 'Disable wicket alerts'
+            ? 'Alerts on. Click to disable wicket alerts.'
             : status === 'denied'
-            ? 'Wicket alerts blocked by browser'
-            : 'Enable wicket alerts'
+            ? 'Blocked in browser settings'
+            : status === 'error'
+            ? `Error: ${errorReason}. Click to retry.`
+            : 'Alerts off. Click to enable wicket alerts.'
         }
         disabled={isOffline || status === 'busy'}
         onClick={handleToggle}
@@ -120,6 +194,18 @@ export default function WicketAlertsButton({ matchId, user, isOffline = false })
         {status === 'denied' ? <IconBellOff size={15} /> : <IconBell size={15} />}
         <span>{label}</span>
       </button>
+
+      {status === 'on' && (
+        <button
+          type="button"
+          className="bell-test-btn"
+          disabled={isOffline || testing}
+          onClick={handleSendTest}
+        >
+          {testing ? 'Sending…' : 'Send test alert'}
+        </button>
+      )}
+
       {message && (
         <span className="bell-note" role="status" aria-live="polite">
           {message}
