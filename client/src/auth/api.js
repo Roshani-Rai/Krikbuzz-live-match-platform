@@ -1,6 +1,6 @@
 import { getToken } from './storage.js';
 
-async function request(path, { method = 'GET', body, auth = false } = {}) {
+async function request(path, { method = 'GET', body, auth = false, timeoutMs = 0 } = {}) {
   const headers = {};
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -12,17 +12,35 @@ async function request(path, { method = 'GET', body, auth = false } = {}) {
     }
   }
 
+  let controller = null;
+  let timer = null;
+  if (timeoutMs > 0 && typeof AbortController !== 'undefined') {
+    controller = new AbortController();
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+  }
+
   let response;
   try {
     response = await fetch(path, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller ? controller.signal : undefined,
     });
-  } catch {
-    const error = new Error('Could not reach the server. Please check your connection and try again.');
+  } catch (err) {
+    const isAbort = err && err.name === 'AbortError';
+    const error = new Error(
+      isAbort
+        ? 'Request timed out. Please check your connection and try again.'
+        : 'Could not reach the server. Please check your connection and try again.'
+    );
     error.status = 0;
+    error.isTimeout = Boolean(isAbort);
     throw error;
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
   }
 
   let data = null;
@@ -80,8 +98,8 @@ export function resetPasswordApi({ token, password }) {
   });
 }
 
-export function meApi() {
-  return request('/api/auth/me', { auth: true });
+export function meApi({ timeoutMs = 8000 } = {}) {
+  return request('/api/auth/me', { auth: true, timeoutMs });
 }
 
 export function adminCheckApi() {

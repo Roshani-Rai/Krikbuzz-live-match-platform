@@ -5,9 +5,11 @@ import {
   getLeaderboardApi,
   getMatchesApi,
   getMyPredictionsApi,
+  meApi,
   simulateBallApi,
 } from '../auth/api.js';
 import { getToken } from '../auth/storage.js';
+import { createWsConnectionController } from '../utils/connectionManager.js';
 import { computeLiveScorecards } from '../utils/scorecard.js';
 import { loadScorecardSnapshot, saveScorecardSnapshot } from '../utils/offlineSnapshot.js';
 import { formatSavedTime } from '../utils/swStrategy.js';
@@ -32,9 +34,6 @@ import {
   IconPredict,
   IconUser,
 } from '../components/Icons.jsx';
-
-const BASE_BACKOFF_MS = 500;
-const MAX_BACKOFF_MS = 10000;
 
 const MOBILE_TABS = [
   { id: 'live', label: 'Live', Icon: IconLive },
@@ -71,6 +70,7 @@ export default function MatchPage({
   onOpenLogin,
   onOpenAccount,
   onLogout,
+  onSessionExpired,
 }) {
   const [match, setMatch] = useState(null);
   const [balls, setBalls] = useState([]);
@@ -82,7 +82,7 @@ export default function MatchPage({
   const [myPredictions, setMyPredictions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [wsState, setWsState] = useState('idle'); // 'idle' | 'connecting' | 'connected' | 'reconnecting'
+  const [wsState, setWsState] = useState('offline'); // 'offline' | 'connecting' | 'live' | 'reconnecting'
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [simulating, setSimulating] = useState(false);
   const [simError, setSimError] = useState('');
@@ -98,10 +98,10 @@ export default function MatchPage({
   const [lastSavedAt, setLastSavedAt] = useState(() => loadScorecardSnapshot()?.updatedAt || null);
 
   const lastSeqRef = useRef(0);
-  const retryAttemptRef = useRef(0);
-  const retryTimerRef = useRef(null);
-  const wsRef = useRef(null);
+  const wsControllerRef = useRef(null);
   const userMenuRef = useRef(null);
+  const onSessionExpiredRef = useRef(onSessionExpired);
+  onSessionExpiredRef.current = onSessionExpired;
 
   const mergeBalls = useCallback((incoming, { animate = false } = {}) => {
     if (!incoming || incoming.length === 0) return;
@@ -211,19 +211,50 @@ export default function MatchPage({
     }
   }, [match?.id, user, refreshMyPredictions]);
 
-  // Track browser online/offline transitions for the offline scorecard banner & controls.
+  const refreshLivePanels = useCallback(
+    async (matchId) => {
+      if (!matchId) return;
+      const tasks = [getLeaderboardApi(matchId), getChatMessagesApi(matchId)];
+      if (getToken()) {
+        tasks.push(getMyPredictionsApi(matchId));
+      }
+      const results = await Promise.allSettled(tasks);
+      if (results[0].status === 'fulfilled') {
+        setLeaderboard(results[0].value.leaderboard || []);
+        setLbLoading(false);
+      }
+      if (results[1].status === 'fulfilled') {
+        setChatMessages(results[1].value.messages || []);
+        setChatLoading(false);
+      }
+      if (results[2] && results[2].status === 'fulfilled') {
+        setMyPredictions(results[2].value.predictions || []);
+      }
+    },
+    []
+  );
+
+  // Track browser online/offline transitions immediately.
   useEffect(() => {
     function handleOffline() {
       setIsOffline(true);
+      setWsState('offline');
+      wsControllerRef.current?.handleOffline();
     }
     function handleOnline() {
       setIsOffline(false);
+      wsControllerRef.current?.handleOnline();
+    }
+    function handleVisibility() {
+      wsControllerRef.current?.handleVisibilityChange(document.hidden);
     }
     window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 
@@ -256,116 +287,84 @@ export default function MatchPage({
     };
   }, []);
 
-  // Connect to the WebSocket hub with automatic reconnect + exponential backoff.
+  // Connect to the WebSocket hub with single-socket controller, heartbeat watchdog,
+  // automatic exponential backoff (1s, 2s, 4s...10s), and panel refetch on reconnect.
   useEffect(() => {
     const matchId = match?.id;
     const token = user ? getToken() : '';
 
     if (!matchId || !token) {
-      setWsState('idle');
+      setWsState('offline');
       setReconnectAttempt(0);
       return undefined;
     }
 
-    let unmounted = false;
+    const controller = createWsConnectionController({
+      createSocket: (url) => new WebSocket(url),
+      getUrl: () => {
+        const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+        const since = lastSeqRef.current;
+        const freshToken = getToken();
+        return `${protocol}://${window.location.host}/ws?matchId=${encodeURIComponent(
+          matchId
+        )}&since=${since}&token=${encodeURIComponent(freshToken)}`;
+      },
+      onStatusChange: (status, attempt) => {
+        setReconnectAttempt(attempt || 0);
+        setWsState(status);
+      },
+      onMessage: (msg) => {
+        if (msg.type === 'ball') {
+          mergeBalls([msg], { animate: true });
+        } else if (msg.type === 'leaderboard' && Array.isArray(msg.leaderboard)) {
+          setLeaderboard(msg.leaderboard);
+          setLbLoading(false);
+          refreshMyPredictions(matchId);
+        } else if (msg.type === 'commentary' && typeof msg.seq === 'number' && msg.text) {
+          setBalls((prev) =>
+            prev.map((ball) =>
+              ball.seq === msg.seq ? { ...ball, commentary: msg.text } : ball
+            )
+          );
+        } else if (msg.type === 'summary' && Array.isArray(msg.highlights)) {
+          setInningsSummary({
+            innings: msg.innings,
+            highlights: msg.highlights,
+          });
+        } else if (msg.type === 'chat' && msg.id) {
+          mergeChatMessage({
+            id: msg.id,
+            matchId: msg.matchId,
+            userId: msg.userId,
+            userName: msg.userName,
+            text: msg.text,
+            createdAt: msg.createdAt,
+          });
+        }
+      },
+      onReconnectSuccess: () => {
+        refreshLivePanels(matchId);
+      },
+      verifySession: () => meApi({ timeoutMs: 6000 }),
+      onSessionExpired: (message) => {
+        onSessionExpiredRef.current?.(message);
+      },
+    });
 
-    function clearRetryTimer() {
-      if (retryTimerRef.current) {
-        clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
-      }
+    wsControllerRef.current = controller;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      controller.handleOffline();
+    } else {
+      controller.connect({ resetBackoff: true });
     }
-
-    function connect() {
-      if (unmounted) return;
-      clearRetryTimer();
-
-      const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const since = lastSeqRef.current;
-      const wsUrl = `${protocol}://${window.location.host}/ws?matchId=${encodeURIComponent(
-        matchId
-      )}&since=${since}&token=${encodeURIComponent(token)}`;
-
-      setWsState(retryAttemptRef.current > 0 ? 'reconnecting' : 'connecting');
-
-      const socket = new WebSocket(wsUrl);
-      wsRef.current = socket;
-
-      socket.addEventListener('open', () => {
-        if (unmounted) {
-          socket.close();
-          return;
-        }
-        retryAttemptRef.current = 0;
-        setReconnectAttempt(0);
-        setWsState('connected');
-      });
-
-      socket.addEventListener('message', (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (!msg) return;
-          if (msg.type === 'ball') {
-            mergeBalls([msg], { animate: true });
-          } else if (msg.type === 'leaderboard' && Array.isArray(msg.leaderboard)) {
-            setLeaderboard(msg.leaderboard);
-            setLbLoading(false);
-            refreshMyPredictions(matchId);
-          } else if (msg.type === 'commentary' && typeof msg.seq === 'number' && msg.text) {
-            setBalls((prev) =>
-              prev.map((ball) =>
-                ball.seq === msg.seq ? { ...ball, commentary: msg.text } : ball
-              )
-            );
-          } else if (msg.type === 'summary' && Array.isArray(msg.highlights)) {
-            setInningsSummary({
-              innings: msg.innings,
-              highlights: msg.highlights,
-            });
-          } else if (msg.type === 'chat' && msg.id) {
-            mergeChatMessage({
-              id: msg.id,
-              matchId: msg.matchId,
-              userId: msg.userId,
-              userName: msg.userName,
-              text: msg.text,
-              createdAt: msg.createdAt,
-            });
-          }
-        } catch {
-          // Ignore malformed frames.
-        }
-      });
-
-      socket.addEventListener('close', () => {
-        if (unmounted) return;
-        const attempt = retryAttemptRef.current + 1;
-        retryAttemptRef.current = attempt;
-        setReconnectAttempt(attempt);
-        setWsState('reconnecting');
-
-        const delay = Math.min(BASE_BACKOFF_MS * 2 ** (attempt - 1), MAX_BACKOFF_MS);
-        retryTimerRef.current = setTimeout(connect, delay);
-      });
-
-      socket.addEventListener('error', () => {
-        if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-          socket.close();
-        }
-      });
-    }
-
-    connect();
 
     return () => {
-      unmounted = true;
-      clearRetryTimer();
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
+      controller.stop();
+      if (wsControllerRef.current === controller) {
+        wsControllerRef.current = null;
       }
     };
-  }, [match?.id, user, mergeBalls, mergeChatMessage, refreshMyPredictions]);
+  }, [match?.id, user, mergeBalls, mergeChatMessage, refreshMyPredictions, refreshLivePanels]);
 
   async function handleSimulateBall() {
     if (!match) return;
@@ -468,19 +467,16 @@ export default function MatchPage({
   const bowlingTeam = match && sc ? (sc.innings === 1 ? match.teamB : match.teamA) : '';
   const displayLastSeq = match ? Math.max(match.lastSeq || 0, lastSeqRef.current) : 0;
 
-  const statusTone =
-    wsState === 'connected'
-      ? 'live'
-      : wsState === 'reconnecting'
-      ? 'reconnecting'
-      : 'offline';
+  const statusTone = isOffline || wsState === 'offline'
+    ? 'offline'
+    : wsState === 'live'
+    ? 'live'
+    : 'reconnecting';
   const statusLabel =
-    wsState === 'connected'
+    statusTone === 'live'
       ? 'Live'
-      : wsState === 'reconnecting'
-      ? 'Reconnecting'
-      : wsState === 'connecting'
-      ? 'Connecting'
+      : statusTone === 'reconnecting'
+      ? 'Reconnecting...'
       : 'Offline';
 
   return (
@@ -841,9 +837,9 @@ export default function MatchPage({
                     Ball-by-ball Feed
                   </h2>
                   <span className="meta-chip">
-                    {wsState === 'connected'
+                    {statusTone === 'live'
                       ? 'WebSocket live'
-                      : wsState === 'reconnecting'
+                      : statusTone === 'reconnecting'
                       ? 'Reconnecting…'
                       : `${feedBalls.length} balls`}
                   </span>

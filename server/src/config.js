@@ -6,6 +6,11 @@ export function getJwtSecret() {
   return secret;
 }
 
+export function getJwtExpiresIn() {
+  const raw = (process.env.JWT_EXPIRES_IN || '').trim();
+  return raw || '24h';
+}
+
 export function getAdminEmail() {
   return (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 }

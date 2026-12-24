@@ -796,8 +796,19 @@ body {
   border-color: var(--warn-border);
 }
 
+.conn-offline .conn-dot {
+  background: var(--live);
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.45);
+}
+
+.conn-offline {
+  color: var(--live-text);
+  border-color: var(--live-border);
+  background: var(--live-soft);
+}
+
 .conn-label {
-  display: none;
+  display: inline;
 }
 
 .topbar-login-btn {

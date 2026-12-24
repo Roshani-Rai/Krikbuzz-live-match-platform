@@ -1,6 +1,16 @@
 import { useEffect, useState } from 'react';
 import { meApi } from './auth/api.js';
-import { clearToken, getToken, setToken } from './auth/storage.js';
+import {
+  clearToken,
+  getCachedUser,
+  getToken,
+  setCachedUser,
+  setToken,
+} from './auth/storage.js';
+import {
+  SESSION_EXPIRED_MESSAGE,
+  restoreSessionState,
+} from './utils/connectionManager.js';
 import LoginPage from './pages/LoginPage.jsx';
 import SignupPage from './pages/SignupPage.jsx';
 import ForgotPasswordPage from './pages/ForgotPasswordPage.jsx';
@@ -23,6 +33,7 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState('');
+  const [sessionExpiredShown, setSessionExpiredShown] = useState(false);
 
   function navigate(nextRoute) {
     const path = nextRoute === 'match' ? '/' : `/${nextRoute}`;
@@ -44,42 +55,54 @@ export default function App() {
     let cancelled = false;
     async function restoreSession() {
       const token = getToken();
-      if (!token) {
-        if (!cancelled) {
-          setBooting(false);
-          if (readRoute() === 'account') {
-            navigate('login');
-          }
+      const cachedUser = getCachedUser();
+      const result = await restoreSessionState({
+        token,
+        cachedUser,
+        fetchMe: () => meApi({ timeoutMs: 8000 }),
+      });
+
+      if (cancelled) return;
+
+      if (result.status === 'guest') {
+        setUser(null);
+        setBooting(false);
+        if (readRoute() === 'account') {
+          navigate('login');
         }
         return;
       }
 
-      try {
-        const data = await meApi();
-        if (!cancelled) {
-          setUser(data.user);
-          setBootError('');
-          if (readRoute() === 'login' || readRoute() === 'signup') {
-            navigate('match');
-          }
+      if (result.status === 'authenticated') {
+        setCachedUser(result.user);
+        setUser(result.user);
+        setBootError('');
+        setSessionExpiredShown(false);
+        if (readRoute() === 'login' || readRoute() === 'signup') {
+          navigate('match');
         }
-      } catch (err) {
-        if (!cancelled) {
-          if (err.status === 401) {
-            clearToken();
-            setUser(null);
-            if (readRoute() === 'account') {
-              navigate('login');
-            }
-          } else {
-            setBootError(err.message || 'Unable to verify your session.');
-          }
-        }
-      } finally {
-        if (!cancelled) {
-          setBooting(false);
-        }
+        setBooting(false);
+        return;
       }
+
+      if (result.status === 'expired') {
+        clearToken();
+        setUser(null);
+        setBootError(SESSION_EXPIRED_MESSAGE);
+        setSessionExpiredShown(true);
+        setBooting(false);
+        if (readRoute() === 'account') {
+          navigate('login');
+        }
+        return;
+      }
+
+      // Network error, timeout, or 5xx: keep the token & cached user logged in offline.
+      if (result.user) {
+        setUser(result.user);
+      }
+      setBootError('');
+      setBooting(false);
     }
 
     restoreSession();
@@ -90,15 +113,28 @@ export default function App() {
 
   function handleAuthSuccess({ token, user: authUser }) {
     setToken(token);
+    setCachedUser(authUser);
     setUser(authUser);
     setBootError('');
+    setSessionExpiredShown(false);
     navigate('match');
   }
 
   function handleLogout() {
     clearToken();
     setUser(null);
+    setBootError('');
+    setSessionExpiredShown(false);
     navigate('match');
+  }
+
+  function handleSessionExpired(message = SESSION_EXPIRED_MESSAGE) {
+    if (sessionExpiredShown) return;
+    clearToken();
+    setUser(null);
+    setSessionExpiredShown(true);
+    setBootError(message);
+    navigate('login');
   }
 
   if (booting) {
@@ -192,6 +228,7 @@ export default function App() {
       onOpenLogin={() => navigate('login')}
       onOpenAccount={() => navigate('account')}
       onLogout={handleLogout}
+      onSessionExpired={handleSessionExpired}
     />
   );
 }

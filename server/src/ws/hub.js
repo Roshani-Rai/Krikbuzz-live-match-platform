@@ -62,6 +62,7 @@ export function attachWebSocketHub(
   httpServer,
   {
     pingIntervalMs = 15000,
+    heartbeatIntervalMs = 5000,
     bus = createRedisBus({ redisUrl: '' }),
     eventSources = { ballEvents, predictionEvents, chatEvents, commentaryEvents, summaryEvents },
     loadMissedBalls = (matchId, since) =>
@@ -330,6 +331,20 @@ export function attachWebSocketHub(
     pingTimer.unref();
   }
 
+  // Application-level heartbeat so clients can detect silent network drops.
+  const heartbeatPayload = JSON.stringify({ type: 'heartbeat' });
+  const heartbeatTimer = setInterval(() => {
+    for (const room of rooms.values()) {
+      for (const client of room) {
+        sendJson(client.ws, heartbeatPayload);
+      }
+    }
+  }, heartbeatIntervalMs);
+
+  if (typeof heartbeatTimer.unref === 'function') {
+    heartbeatTimer.unref();
+  }
+
   return {
     wss,
     rooms,
@@ -346,6 +361,7 @@ export function attachWebSocketHub(
     },
     async close() {
       clearInterval(pingTimer);
+      clearInterval(heartbeatTimer);
       if (eventSources?.ballEvents) eventSources.ballEvents.off('ball', onBallEvent);
       if (eventSources?.predictionEvents) eventSources.predictionEvents.off('leaderboard', onLeaderboardEvent);
       if (eventSources?.chatEvents) eventSources.chatEvents.off('message', onChatEvent);

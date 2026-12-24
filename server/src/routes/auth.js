@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { User, toPublicUser } from '../models/User.js';
-import { getAdminEmail, getJwtSecret } from '../config.js';
+import { getAdminEmail, getJwtExpiresIn, getJwtSecret } from '../config.js';
 import { requireAuth } from '../middleware/auth.js';
 import { verifyGoogleCredential } from '../services/googleAuth.js';
 import {
@@ -20,7 +20,7 @@ const SALT_ROUNDS = 10;
 
 function signToken(user) {
   return jwt.sign({ sub: user._id.toString(), role: user.role }, getJwtSecret(), {
-    expiresIn: '7d',
+    expiresIn: getJwtExpiresIn(),
   });
 }
 
