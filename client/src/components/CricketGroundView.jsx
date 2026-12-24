@@ -27,7 +27,14 @@ function prefersReducedMotion() {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-export default function CricketGroundView({ lastBall, liveBallSeq, totalRuns, totalWickets, overs }) {
+export default function CricketGroundView({
+  lastBall,
+  liveBallSeq,
+  totalRuns,
+  totalWickets,
+  overs,
+  connectionState = 'live',
+}) {
   // Remember toggle choice in memory only (no localStorage).
   const [showGround, setShowGround] = useState(true);
   const [overlay, setOverlay] = useState({
@@ -180,9 +187,21 @@ export default function CricketGroundView({ lastBall, liveBallSeq, totalRuns, to
     }
   }, [showGround]);
 
+  // Pause animation immediately when offline.
+  useEffect(() => {
+    if (connectionState === 'offline') {
+      stopScene();
+      const current = buildBallScene(latestBallRef.current);
+      applyFrameToDom(sampleBallScene(current, 1));
+    }
+  }, [connectionState]);
+
   // Run the 2.4s delivery scene on each new live WebSocket ball.
   // Burst arrivals (replay after reconnect) collapse so only the newest ball animates.
   useEffect(() => {
+    if (connectionState === 'offline') {
+      return undefined;
+    }
     if (!lastBall || liveBallSeq === null || lastBall.seq !== liveBallSeq) {
       return undefined;
     }
@@ -295,7 +314,7 @@ export default function CricketGroundView({ lastBall, liveBallSeq, totalRuns, to
         burstTimerRef.current = null;
       }
     };
-  }, [lastBall, liveBallSeq, showGround]);
+  }, [lastBall, liveBallSeq, showGround, connectionState]);
 
   const runsText =
     typeof totalRuns === 'number'

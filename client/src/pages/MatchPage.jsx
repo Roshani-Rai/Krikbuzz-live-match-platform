@@ -21,6 +21,7 @@ import AskMatchCard from '../components/AskMatchCard.jsx';
 import InningsSummaryCard from '../components/InningsSummaryCard.jsx';
 import WicketAlertsButton from '../components/WicketAlertsButton.jsx';
 import CricketGroundView from '../components/CricketGroundView.jsx';
+import ConnectionBadge from '../components/ConnectionBadge.jsx';
 import { FeedSkeleton, ScoreboardSkeleton } from '../components/Skeletons.jsx';
 import {
   IconAsk,
@@ -64,6 +65,22 @@ function describeBall(ball) {
   return `${ball.runs} ${ball.runs === 1 ? 'run' : 'runs'}`;
 }
 
+function formatTimeWithSeconds(value) {
+  if (!value) return '--:--:--';
+  try {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '--:--:--';
+    return date.toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+  } catch {
+    return '--:--:--';
+  }
+}
+
 export default function MatchPage({
   user,
   bootError,
@@ -96,6 +113,7 @@ export default function MatchPage({
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const [lastSavedAt, setLastSavedAt] = useState(() => loadScorecardSnapshot()?.updatedAt || null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState(() => Date.now());
 
   const lastSeqRef = useRef(0);
   const wsControllerRef = useRef(null);
@@ -121,6 +139,9 @@ export default function MatchPage({
       }
       return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
     });
+    if (latestSeq !== null) {
+      setLastUpdatedAt(Date.now());
+    }
     if (animate && latestSeq !== null) {
       setNewestBallSeq(latestSeq);
     }
@@ -145,6 +166,7 @@ export default function MatchPage({
       if (activeMatch) {
         const savedAt = saveScorecardSnapshot({ match: activeMatch, balls: [] });
         setLastSavedAt(savedAt);
+        setLastUpdatedAt(savedAt);
       }
 
       if (activeMatch) {
@@ -510,10 +532,7 @@ export default function MatchPage({
                 {match.teamA} vs {match.teamB}
               </span>
               <span className="topbar-match-sep" aria-hidden="true">·</span>
-              <span className="live-badge">
-                <span className="live-pulse-dot" aria-hidden="true" />
-                LIVE
-              </span>
+              <ConnectionBadge state={statusTone} />
             </div>
           )}
         </div>
@@ -525,7 +544,11 @@ export default function MatchPage({
             aria-live="polite"
             title={`Connection status: ${statusLabel}`}
           >
-            <span className="conn-dot" aria-hidden="true" />
+            {statusTone === 'reconnecting' ? (
+              <span className="status-spinner" aria-hidden="true" />
+            ) : (
+              <span className="conn-dot" aria-hidden="true" />
+            )}
             <span className="conn-label">{statusLabel}</span>
           </span>
 
@@ -536,11 +559,14 @@ export default function MatchPage({
                 className="user-menu-btn"
                 aria-haspopup="menu"
                 aria-expanded={userMenuOpen}
-                aria-label={`Account menu for ${user.name}`}
+                aria-label={`Account menu for ${user.name} (${statusLabel})`}
                 onClick={() => setUserMenuOpen((prev) => !prev)}
               >
-                <span className="user-avatar" aria-hidden="true">
-                  {user.name.slice(0, 1).toUpperCase()}
+                <span className="user-avatar-wrap" aria-hidden="true">
+                  <span className="user-avatar">
+                    {user.name.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className={`user-status-dot user-dot-${statusTone}`} />
                 </span>
                 <span className="user-menu-name">{user.name}</span>
                 <IconChevronDown size={14} />
@@ -733,10 +759,7 @@ export default function MatchPage({
               <section className="panel-card scoreboard-card" aria-label="Live scoreboard">
                 <div className="scoreboard-top">
                   <div className="scoreboard-identity">
-                    <span className="live-badge">
-                      <span className="live-pulse-dot" aria-hidden="true" />
-                      LIVE
-                    </span>
+                    <ConnectionBadge state={statusTone} />
                     <span className="cycle-tag">
                       Cycle {sc.cycle} · Innings {sc.innings}
                     </span>
@@ -774,6 +797,12 @@ export default function MatchPage({
                     </div>
                   </div>
                 </div>
+
+                {statusTone !== 'live' && (
+                  <p className={`score-stale-note stale-${statusTone}`} role="status" aria-live="polite">
+                    {statusLabel} · last updated {formatTimeWithSeconds(lastUpdatedAt)}
+                  </p>
+                )}
 
                 {sc.innings === 2 && (
                   <p className="innings-note">
@@ -828,6 +857,7 @@ export default function MatchPage({
                 totalRuns={sc.current.runs}
                 totalWickets={sc.current.wickets}
                 overs={sc.current.overs}
+                connectionState={statusTone}
               />
 
               {/* Ball-by-ball Feed Card */}
