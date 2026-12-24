@@ -18,6 +18,7 @@ export default function ChatPanel({
   messages = [],
   loading,
   user,
+  isOffline = false,
   onMessageSent,
   onOpenLogin,
 }) {
@@ -54,7 +55,7 @@ export default function ChatPanel({
 
   async function handleSubmit(event) {
     event.preventDefault();
-    if (!user || sending) return;
+    if (!user || isOffline || sending) return;
 
     const trimmed = text.trim();
     if (!trimmed) {
@@ -151,6 +152,11 @@ export default function ChatPanel({
 
         {user ? (
           <form onSubmit={handleSubmit} className="chat-form" noValidate aria-busy={sending}>
+            {isOffline && (
+              <p className="offline-inline-note" role="status">
+                Chat is unavailable while offline. Reconnect to send messages.
+              </p>
+            )}
             <label htmlFor="chat-input" className="sr-only">
               Chat message
             </label>
@@ -159,17 +165,17 @@ export default function ChatPanel({
                 id="chat-input"
                 type="text"
                 className="text-input"
-                placeholder="Say something…"
+                placeholder={isOffline ? 'Offline — reconnect to chat' : 'Say something…'}
                 maxLength={MAX_LENGTH}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                disabled={sending}
+                disabled={sending || isOffline}
                 autoComplete="off"
               />
               <button
                 type="submit"
                 className="btn btn-primary btn-icon-send"
-                disabled={sending}
+                disabled={sending || isOffline}
                 aria-label="Send chat message"
               >
                 <IconSend size={17} />

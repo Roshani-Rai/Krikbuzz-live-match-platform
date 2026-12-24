@@ -17,6 +17,7 @@ export default function PredictionCard({
   existingPrediction,
   lastScoredPrediction,
   user,
+  isOffline = false,
   onPredictionSaved,
   onOpenLogin,
 }) {
@@ -24,7 +25,7 @@ export default function PredictionCard({
   const [error, setError] = useState('');
 
   const hasSubmitted = Boolean(existingPrediction);
-  const locked = !user || isLockedByMatch || hasSubmitted;
+  const locked = !user || isOffline || isLockedByMatch || hasSubmitted;
 
   async function handlePick(bucket) {
     if (locked || submitting) return;
@@ -48,7 +49,10 @@ export default function PredictionCard({
 
   let badgeText = 'OPEN';
   let badgeClass = 'pred-badge-open';
-  if (hasSubmitted) {
+  if (isOffline) {
+    badgeText = 'OFFLINE';
+    badgeClass = 'pred-badge-locked';
+  } else if (hasSubmitted) {
     badgeText = 'LOCKED IN';
     badgeClass = 'pred-badge-saved';
   } else if (isLockedByMatch) {
@@ -142,7 +146,9 @@ export default function PredictionCard({
       </div>
 
       <p className="pred-footnote">
-        {hasSubmitted
+        {isOffline
+          ? 'Predictions are paused while you are offline. Reconnect to play.'
+          : hasSubmitted
           ? `Pick (${existingPrediction.bucket}) locked in. Exact = 10 pts · Adjacent = 3 pts.`
           : isLockedByMatch
           ? 'All overs in this cycle started. Reopens next cycle.'

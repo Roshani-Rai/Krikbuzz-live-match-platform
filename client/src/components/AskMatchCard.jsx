@@ -10,7 +10,7 @@ const SUGGESTIONS = [
   'Best bowler?',
 ];
 
-export default function AskMatchCard({ matchId }) {
+export default function AskMatchCard({ matchId, isOffline = false }) {
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
   const [lastQuestion, setLastQuestion] = useState('');
@@ -18,6 +18,7 @@ export default function AskMatchCard({ matchId }) {
   const [error, setError] = useState('');
 
   async function submitQuestion(textToAsk) {
+    if (isOffline) return;
     const trimmed = String(textToAsk || '').trim();
     if (!trimmed) {
       setError('Please enter a question about the match.');
@@ -52,6 +53,12 @@ export default function AskMatchCard({ matchId }) {
         <span className="meta-chip">Verified stats</span>
       </div>
 
+      {isOffline && (
+        <p className="offline-inline-note" role="status">
+          Ask the match is unavailable while offline. Reconnect to ask.
+        </p>
+      )}
+
       <form onSubmit={handleSubmit} className="chat-form" noValidate aria-busy={loading}>
         <label htmlFor="ask-input" className="sr-only">
           Ask a question about the match
@@ -61,13 +68,13 @@ export default function AskMatchCard({ matchId }) {
             id="ask-input"
             type="text"
             className="text-input"
-            placeholder="Who is the top scorer?"
+            placeholder={isOffline ? 'Offline — reconnect to ask' : 'Who is the top scorer?'}
             maxLength={300}
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            disabled={loading}
+            disabled={loading || isOffline}
           />
-          <button type="submit" className="btn btn-primary btn-ask-submit" disabled={loading}>
+          <button type="submit" className="btn btn-primary btn-ask-submit" disabled={loading || isOffline}>
             {loading ? '…' : 'Ask'}
           </button>
         </div>
@@ -79,7 +86,7 @@ export default function AskMatchCard({ matchId }) {
             key={item}
             type="button"
             className="suggestion-chip"
-            disabled={loading}
+            disabled={loading || isOffline}
             onClick={() => {
               setQuestion(item);
               submitQuestion(item);

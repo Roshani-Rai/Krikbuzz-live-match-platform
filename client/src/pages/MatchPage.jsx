@@ -9,6 +9,8 @@ import {
 } from '../auth/api.js';
 import { getToken } from '../auth/storage.js';
 import { computeLiveScorecards } from '../utils/scorecard.js';
+import { loadScorecardSnapshot, saveScorecardSnapshot } from '../utils/offlineSnapshot.js';
+import { formatSavedTime } from '../utils/swStrategy.js';
 import MatchInfoCard from '../components/MatchInfoCard.jsx';
 import PredictionCard from '../components/PredictionCard.jsx';
 import LeaderboardCard from '../components/LeaderboardCard.jsx';
@@ -88,6 +90,10 @@ export default function MatchPage({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [newestBallSeq, setNewestBallSeq] = useState(null);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [lastSavedAt, setLastSavedAt] = useState(() => loadScorecardSnapshot()?.updatedAt || null);
 
   const lastSeqRef = useRef(0);
   const retryAttemptRef = useRef(0);
@@ -134,6 +140,10 @@ export default function MatchPage({
       const activeMatch = list.find((m) => m.id === 'demo') || list[0] || null;
       setMatch(activeMatch);
       setError('');
+      if (activeMatch) {
+        const savedAt = saveScorecardSnapshot({ match: activeMatch, balls: [] });
+        setLastSavedAt(savedAt);
+      }
 
       if (activeMatch) {
         const [lbResult, chatResult, summaryResult] = await Promise.allSettled([
@@ -157,7 +167,17 @@ export default function MatchPage({
         setChatLoading(false);
       }
     } catch (err) {
-      setError(err.message || 'Unable to load live match data.');
+      const snapshot = loadScorecardSnapshot();
+      if (snapshot && snapshot.match) {
+        setMatch(snapshot.match);
+        if (Array.isArray(snapshot.balls) && snapshot.balls.length > 0) {
+          mergeBalls(snapshot.balls);
+        }
+        setLastSavedAt(snapshot.updatedAt || null);
+        setError('');
+      } else {
+        setError(err.message || 'Unable to load live match data.');
+      }
       setLbLoading(false);
       setChatLoading(false);
     } finally {
@@ -188,6 +208,30 @@ export default function MatchPage({
       setMyPredictions([]);
     }
   }, [match?.id, user, refreshMyPredictions]);
+
+  // Track browser online/offline transitions for the offline scorecard banner & controls.
+  useEffect(() => {
+    function handleOffline() {
+      setIsOffline(true);
+    }
+    function handleOnline() {
+      setIsOffline(false);
+    }
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
+
+  // Persist the latest scorecard snapshot whenever match metadata or balls update.
+  useEffect(() => {
+    if (match && !isOffline) {
+      const savedAt = saveScorecardSnapshot({ match, balls });
+      setLastSavedAt(savedAt);
+    }
+  }, [match, balls, isOffline]);
 
   // Escape key closes drawer & user menu; outside click closes user menu.
   useEffect(() => {
@@ -546,10 +590,15 @@ export default function MatchPage({
         </div>
       </header>
 
-      {/* Reconnecting / Boot error banner */}
-      {(wsState === 'reconnecting' || bootError) && (
+      {/* Offline / Reconnecting / Boot error banner */}
+      {(isOffline || wsState === 'reconnecting' || bootError) && (
         <div className="global-banner-wrap">
-          {wsState === 'reconnecting' && (
+          {isOffline && (
+            <div className="global-banner banner-warn" role="status" aria-live="polite">
+              You are offline. Showing the last saved scorecard (updated {formatSavedTime(lastSavedAt)}).
+            </div>
+          )}
+          {!isOffline && wsState === 'reconnecting' && (
             <div className="global-banner banner-warn" role="status" aria-live="polite">
               Reconnecting… (attempt {reconnectAttempt}). Missed balls after #{lastSeqRef.current} will catch up automatically.
             </div>
@@ -854,6 +903,7 @@ export default function MatchPage({
                   existingPrediction={existingPrediction}
                   lastScoredPrediction={lastScoredPrediction}
                   user={user}
+                  isOffline={isOffline}
                   onPredictionSaved={handlePredictionSaved}
                   onOpenLogin={onOpenLogin}
                 />
@@ -868,6 +918,7 @@ export default function MatchPage({
                   messages={chatMessages}
                   loading={chatLoading}
                   user={user}
+                  isOffline={isOffline}
                   onMessageSent={mergeChatMessage}
                   onOpenLogin={onOpenLogin}
                 />
@@ -877,7 +928,7 @@ export default function MatchPage({
                 className="right-slot right-slot-ask"
                 data-mobile-active={mobileTab === 'ask' ? 'true' : 'false'}
               >
-                <AskMatchCard matchId={match.id} />
+                <AskMatchCard matchId={match.id} isOffline={isOffline} />
               </div>
 
               {/* Phone-only Board tab panel */}

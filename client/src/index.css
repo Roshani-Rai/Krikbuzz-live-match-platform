@@ -1818,6 +1818,13 @@ body {
   color: var(--text-muted);
 }
 
+.offline-inline-note {
+  margin: 0 0 6px;
+  font-size: var(--fs-xs);
+  color: var(--warn-text);
+  font-weight: 600;
+}
+
 /* ==========================================================================
    Ask the Match
    ========================================================================== */
