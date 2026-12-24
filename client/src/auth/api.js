@@ -55,6 +55,17 @@ export function loginApi({ email, password }) {
   });
 }
 
+export function getPublicConfigApi() {
+  return request('/api/config');
+}
+
+export function googleLoginApi(credential) {
+  return request('/api/auth/google', {
+    method: 'POST',
+    body: { credential },
+  });
+}
+
 export function meApi() {
   return request('/api/auth/me', { auth: true });
 }

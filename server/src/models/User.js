@@ -25,6 +25,10 @@ const userSchema = new mongoose.Schema(
       default: 'fan',
       required: true,
     },
+    googleId: {
+      type: String,
+      trim: true,
+    },
   },
   {
     timestamps: true,
@@ -33,6 +37,9 @@ const userSchema = new mongoose.Schema(
 
 // Unique index on lowercase email so duplicate accounts are rejected at the DB level.
 userSchema.index({ email: 1 }, { unique: true });
+
+// Sparse unique index on googleId so multiple non-Google users may omit googleId.
+userSchema.index({ googleId: 1 }, { unique: true, sparse: true });
 
 export function toPublicUser(user) {
   return {

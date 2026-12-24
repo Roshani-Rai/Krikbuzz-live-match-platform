@@ -30,6 +30,10 @@ export function getVapidConfig() {
   };
 }
 
+export function getGoogleClientId() {
+  return (process.env.GOOGLE_CLIENT_ID || '').trim();
+}
+
 export function getPort() {
   const parsed = Number.parseInt(process.env.PORT || '5000', 10);
   return Number.isNaN(parsed) || parsed <= 0 ? 5000 : parsed;

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import authRoutes from './routes/auth.js';
 import matchRoutes from './routes/matches.js';
 import pushRoutes from './routes/push.js';
+import { getGoogleClientId } from './config.js';
 import { requireAuth, requireAdmin } from './middleware/auth.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -28,6 +29,10 @@ export function createApp({ serveStatic = true, clientDistPath = DEFAULT_CLIENT_
 
   app.get('/api/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
+  });
+
+  app.get('/api/config', (_req, res) => {
+    res.status(200).json({ googleClientId: getGoogleClientId() });
   });
 
   app.use('/api/auth', authRoutes);

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { signupApi } from '../auth/api.js';
+import GoogleSignInButton from '../components/GoogleSignInButton.jsx';
 
 export default function SignupPage({ onSuccess, onSwitchToLogin }) {
   const [name, setName] = useState('');
@@ -101,6 +102,12 @@ export default function SignupPage({ onSuccess, onSwitchToLogin }) {
           {loading ? 'Creating account…' : 'Sign up'}
         </button>
       </form>
+
+      <GoogleSignInButton
+        onSuccess={onSuccess}
+        onError={(msg) => setError(msg)}
+        disabled={loading}
+      />
 
       <p className="switch-text">
         Already have an account?{' '}
