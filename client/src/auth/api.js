@@ -119,3 +119,23 @@ export function getInningsSummaryApi(matchId, innings) {
   const query = innings === 1 || innings === 2 ? `?innings=${innings}` : '';
   return request(`/api/matches/${encodeURIComponent(matchId)}/summary${query}`);
 }
+
+export function getVapidPublicKeyApi() {
+  return request('/api/push/vapid-public-key');
+}
+
+export function subscribePushApi(matchId, subscription) {
+  return request('/api/push/subscribe', {
+    method: 'POST',
+    auth: true,
+    body: { matchId, subscription },
+  });
+}
+
+export function unsubscribePushApi(endpoint) {
+  return request('/api/push/unsubscribe', {
+    method: 'POST',
+    auth: true,
+    body: { endpoint },
+  });
+}

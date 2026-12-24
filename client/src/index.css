@@ -1825,6 +1825,57 @@ body {
   font-weight: 600;
 }
 
+.alert-bell-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+
+.bell-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 5px 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.bell-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.bell-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.bell-btn-on {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.bell-btn-denied {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+
+.bell-note {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
 /* ==========================================================================
    Ask the Match
    ========================================================================== */

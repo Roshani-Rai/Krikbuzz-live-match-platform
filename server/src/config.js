@@ -22,6 +22,14 @@ export function getInstanceId() {
   return (process.env.INSTANCE_ID || `instance-${process.pid}`).trim();
 }
 
+export function getVapidConfig() {
+  return {
+    publicKey: (process.env.VAPID_PUBLIC_KEY || '').trim(),
+    privateKey: (process.env.VAPID_PRIVATE_KEY || '').trim(),
+    subject: (process.env.VAPID_SUBJECT || '').trim(),
+  };
+}
+
 export function getPort() {
   const parsed = Number.parseInt(process.env.PORT || '5000', 10);
   return Number.isNaN(parsed) || parsed <= 0 ? 5000 : parsed;

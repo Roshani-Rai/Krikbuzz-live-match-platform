@@ -4,6 +4,7 @@ import { computeScorecard, computeMatchScorecards } from '../scorecard.js';
 import { recordBall } from './ballService.js';
 import { scoreCompletedOver } from './predictionService.js';
 import { scheduleInningsSummary } from './summaryService.js';
+import { scheduleWicketPush } from './pushService.js';
 
 export const DEMO_MATCH_ID = 'demo';
 
@@ -164,6 +165,11 @@ export function simulateNextBall(matchId, { rng = Math.random, forcedOutcome } =
 
     const updatedCycleBalls = [...cycleBalls, ball];
     const scorecard = computeMatchScorecards(updatedCycleBalls, cycle, innings);
+
+    // Trigger Web Push notifications for wickets strictly in the background.
+    if (ball.wicket) {
+      scheduleWicketPush(ball, scorecard.current);
+    }
 
     // Trigger AI innings summary strictly in the background when an innings finishes.
     const currentAfterBall = scorecard.current;

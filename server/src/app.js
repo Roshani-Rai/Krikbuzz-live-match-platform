@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import authRoutes from './routes/auth.js';
 import matchRoutes from './routes/matches.js';
+import pushRoutes from './routes/push.js';
 import { requireAuth, requireAdmin } from './middleware/auth.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -31,6 +32,7 @@ export function createApp({ serveStatic = true, clientDistPath = DEFAULT_CLIENT_
 
   app.use('/api/auth', authRoutes);
   app.use('/api/matches', matchRoutes);
+  app.use('/api/push', pushRoutes);
 
   // Server-enforced admin check route (used to verify requireAuth + requireAdmin).
   app.get('/api/admin/check', requireAuth, requireAdmin, (req, res) => {

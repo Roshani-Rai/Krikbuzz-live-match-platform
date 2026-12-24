@@ -17,6 +17,7 @@ import LeaderboardCard from '../components/LeaderboardCard.jsx';
 import ChatPanel from '../components/ChatPanel.jsx';
 import AskMatchCard from '../components/AskMatchCard.jsx';
 import InningsSummaryCard from '../components/InningsSummaryCard.jsx';
+import WicketAlertsButton from '../components/WicketAlertsButton.jsx';
 import { FeedSkeleton, ScoreboardSkeleton } from '../components/Skeletons.jsx';
 import {
   IconAsk,
@@ -745,6 +746,8 @@ export default function MatchPage({
                   </div>
                   <span className="meta-chip">{match.oversPerInnings} overs</span>
                 </div>
+
+                <WicketAlertsButton matchId={match.id} user={user} isOffline={isOffline} />
 
                 <h1 className="match-title">{match.title}</h1>
                 <p className="match-teams">
