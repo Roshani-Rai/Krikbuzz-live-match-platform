@@ -113,14 +113,10 @@ async function start() {
       if (isLeader) {
         if (!simulator) {
           simulator = startDemoSimulator({ intervalMs: 2500 });
-          console.log(
-            `[${instanceId}] Simulator LEADER acquired — bowling 1 ball every 2.5s for "demo".`
-          );
         }
       } else if (simulator) {
         simulator.stop();
         simulator = null;
-        console.log(`[${instanceId}] Simulator leadership lost — stopped local simulator.`);
       }
     },
   });
