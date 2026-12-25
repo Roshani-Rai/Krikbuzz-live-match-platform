@@ -2,8 +2,8 @@
 
 A real-time cricket match centre built for the India AI Open (Round 2). Fans watch an always-live demo match with ball-by-ball updates, predictions, a leaderboard, fan chat, AI commentary and "Ask the match". The score reaches every connected fan within a second, and a fan who loses network catches up without missing a ball.
 
-- **Live app:** `[<PASTE YOUR RENDER LINK HERE>](https://krikbuzz-live-match-platform.onrender.com)`
-- **Repository:** `[<PASTE YOUR GITHUB LINK HERE>](https://github.com/Roshani-Rai/Krikbuzz-live-match-platform)`
+- **Live app:** = https://krikbuzz-live-match-platform.onrender.com
+- **Repository:** =https://github.com/Roshani-Rai/Krikbuzz-live-match-platform
 - **Demo match id:** `demo` (a ball is bowled about every 2.5 to 3 seconds, looping forever)
 
 ## What it does
