@@ -189,35 +189,77 @@ export function simulateNextBall(matchId, { rng = Math.random, forcedOutcome } =
   });
 }
 
-export function startDemoSimulator({ intervalMs = 2500 } = {}) {
-  const safeInterval = Math.min(intervalMs, 3000);
+/**
+ * Drift-corrected demo ball loop:
+ * - Schedules each tick relative to the due timestamp so timer drift does not accumulate.
+ * - Skips missed ticks after a pause/freeze instead of bowling a burst of catch-up balls.
+ * - Guarantees two ticks never run concurrently.
+ */
+export function startDemoSimulator({
+  intervalMs = 2500,
+  tickFn = () => simulateNextBall(DEMO_MATCH_ID),
+  now = () => Date.now(),
+  setTimer = (fn, ms) => setTimeout(fn, ms),
+  clearTimer = (id) => clearTimeout(id),
+} = {}) {
+  const safeInterval = Math.max(10, Math.min(intervalMs, 3000));
   let stopped = false;
+  let running = false;
   let timer = null;
+  let nextDueAt = now() + safeInterval;
+  let skippedTicks = 0;
 
   async function tick() {
-    if (stopped) return;
+    if (stopped || running) return;
+    running = true;
     try {
-      await simulateNextBall(DEMO_MATCH_ID);
+      await tickFn();
     } catch (err) {
       console.error('Demo simulator tick failed:', err?.message || err);
+    } finally {
+      running = false;
     }
   }
 
-  timer = setInterval(() => {
-    tick();
-  }, safeInterval);
+  function scheduleNext() {
+    if (stopped) return;
+    const current = now();
+    let missed = 0;
+    while (nextDueAt <= current) {
+      nextDueAt += safeInterval;
+      missed += 1;
+    }
+    if (missed > 1) {
+      skippedTicks += missed - 1;
+    }
+    const delay = Math.max(0, nextDueAt - current);
+    timer = setTimer(async () => {
+      timer = null;
+      await tick();
+      nextDueAt += safeInterval;
+      scheduleNext();
+    }, delay);
 
-  if (typeof timer.unref === 'function') {
-    timer.unref();
+    if (timer && typeof timer.unref === 'function') {
+      timer.unref();
+    }
   }
+
+  scheduleNext();
 
   return {
     intervalMs: safeInterval,
     tick,
+    get skippedTicks() {
+      return skippedTicks;
+    },
+    get isRunning() {
+      return running;
+    },
     stop() {
       stopped = true;
-      if (timer) {
-        clearInterval(timer);
+      if (timer !== null) {
+        clearTimer(timer);
         timer = null;
       }
     },

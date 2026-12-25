@@ -4,7 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectDB, disconnectDB } from './db.js';
 import { createApp } from './app.js';
-import { getInstanceId, getJwtSecret, getMongoUri, getPort, getRedisUrl } from './config.js';
+import {
+  getInstanceId,
+  getJwtSecret,
+  getMongoUri,
+  getPort,
+  getRedisUrl,
+  isSingleInstance,
+} from './config.js';
 import { Match } from './models/Match.js';
 import { Ball } from './models/Ball.js';
 import { User } from './models/User.js';
@@ -22,6 +29,7 @@ import {
   createLeaderElector,
   createRedisBus,
   createRedisRateLimiter,
+  resolveRuntimeMode,
 } from './services/redisBus.js';
 import { setDefaultChatRateLimiter } from './services/chatService.js';
 import { initWebPush } from './services/pushService.js';
@@ -64,8 +72,16 @@ async function start() {
 
   const instanceId = getInstanceId();
   initWebPush();
-  const redisUrl = getRedisUrl();
-  const bus = createRedisBus({ redisUrl, instanceId });
+  const runtimeMode = resolveRuntimeMode({
+    singleInstance: isSingleInstance(),
+    redisUrl: getRedisUrl(),
+  });
+  if (runtimeMode.warning) {
+    console.warn(`[${instanceId}] ${runtimeMode.warning}`);
+  }
+  console.log(`[${instanceId}] ${runtimeMode.banner}`);
+
+  const bus = createRedisBus({ redisUrl: runtimeMode.effectiveRedisUrl, instanceId });
 
   if (bus.mode === 'redis') {
     setDefaultChatRateLimiter(createRedisRateLimiter({ redisClient: bus.pubClient }));
@@ -95,9 +111,6 @@ async function start() {
         keyPrefix: 'krikbuzz:rl:reset:token:',
       }),
     });
-    console.log(`[${instanceId}] Redis pub/sub & distributed chat rate limit enabled.`);
-  } else {
-    console.log(`[${instanceId}] REDIS_URL not set — running in single-instance local mode.`);
   }
 
   const app = createApp();

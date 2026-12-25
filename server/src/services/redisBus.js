@@ -57,6 +57,40 @@ export function createInstanceId() {
 }
 
 /**
+ * Resolves single- vs multi-instance mode cleanly without opening any Redis socket
+ * when SINGLE_INSTANCE is enabled (even if REDIS_URL is set).
+ */
+export function resolveRuntimeMode({ singleInstance = false, redisUrl = '' } = {}) {
+  const trimmedUrl = typeof redisUrl === 'string' ? redisUrl.trim() : '';
+
+  if (singleInstance) {
+    return {
+      mode: 'single',
+      effectiveRedisUrl: '',
+      banner: 'Mode: single instance (no Redis)',
+      warning: null,
+    };
+  }
+
+  if (trimmedUrl) {
+    return {
+      mode: 'multi',
+      effectiveRedisUrl: trimmedUrl,
+      banner: 'Mode: multi instance (Redis)',
+      warning: null,
+    };
+  }
+
+  return {
+    mode: 'single',
+    effectiveRedisUrl: '',
+    banner: 'Mode: single instance (no Redis)',
+    warning:
+      'WARNING: SINGLE_INSTANCE is false and REDIS_URL is missing — falling back to single-instance mode.',
+  };
+}
+
+/**
  * Creates a pub/sub + lock + rate-limit bus.
  * - When redisUrl (or pubClient/subClient) is provided: uses Redis across instances.
  * - When missing: falls back cleanly to local single-instance mode.

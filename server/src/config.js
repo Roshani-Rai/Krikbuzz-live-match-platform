@@ -23,6 +23,11 @@ export function getRedisUrl() {
   return (process.env.REDIS_URL || '').trim();
 }
 
+export function isSingleInstance() {
+  const raw = (process.env.SINGLE_INSTANCE || '').trim().toLowerCase();
+  return raw === 'true' || raw === '1';
+}
+
 export function getInstanceId() {
   return (process.env.INSTANCE_ID || `instance-${process.pid}`).trim();
 }
