@@ -26,9 +26,9 @@ A real-time cricket match centre built for the India AI Open (Round 2). Fans wat
 - **Client:** React (Vite), mobile-first CSS with design tokens, dark and light themes.
 - **Server:** Node.js, Express, `ws` (native WebSockets).
 - **Database:** MongoDB Atlas (Mongoose).
-- **Redis:** pub/sub between instances, the simulator leader lock and shared chat rate limits (optional, for multi-instance mode).
+- **Redis (optional):** pub/sub between instances, the simulator leader lock and shared chat rate limits. Only used in multi-instance mode.
 - **AI:** Groq LLM (fast, free tier) with deterministic fallbacks.
-- **Hosting:** Render (one web service serves the API, the WebSocket hub and the built client).
+- **Hosting:** Render free plan, **one instance** (one web service serves the API, the WebSocket hub and the built client), kept awake by a free uptime monitor.
 
 ## Architecture
 
@@ -82,19 +82,32 @@ The simulator creates tens of thousands of balls a day, so the database cleans u
 - The feed in the browser keeps only the newest 50 balls and offers "Load older".
 - Admins can check storage with `GET /api/admin/stats`.
 
+## Run modes: one instance or two
+
+The app has two modes, chosen with the `SINGLE_INSTANCE` environment variable. The startup log prints which one is active.
+
+| Mode | Setting | What it uses | Where I use it |
+|---|---|---|---|
+| **Single instance** | `SINGLE_INSTANCE=true` | In-process messaging, no Redis, this instance always runs the simulator | The live link on Render (free plan) |
+| **Multi instance (G1)** | `SINGLE_INSTANCE=false` and `REDIS_URL` set | Redis pub/sub, a Redis leader lock for the simulator, shared chat rate limits | Local demo with `npm run start:two` |
+
+If `SINGLE_INSTANCE=false` but `REDIS_URL` is missing, the app falls back to single-instance behaviour and logs a warning.
+
+**Why the live link runs one instance:** the hackathon lists two instances as optional (G1). The free hosting plan gives one small server (0.1 CPU, 512 MB), so one stable instance is the safest choice for the realtime test. The two-instance mode is implemented and tested, and I demo it locally.
+
 ## Scaling
 
-**Today:** one instance handles the app, and the same code can run as two instances.
+**G1, two instances:** each instance publishes new balls, chat messages and leaderboard updates to Redis, and every instance sends them to its own connected fans. Only one instance runs the simulator (a Redis lock with expiry that is renewed regularly), and chat rate limits are shared through Redis. Replay still works across instances because it reads from MongoDB, and `seq` is assigned atomically in MongoDB, so two instances can never create the same number.
 
-**G1, two instances:** set `SINGLE_INSTANCE=false` and `REDIS_URL`. Each instance publishes new balls, chat messages and leaderboard updates to Redis, and every instance sends them to its own fans. Only one instance runs the simulator (a Redis lock with expiry), and chat rate limits are shared through Redis. Replay still works across instances because it reads from MongoDB.
-
-Run two instances locally:
+Run two instances locally (set `SINGLE_INSTANCE=false` and `REDIS_URL` in `.env`):
 
 ```
 npm run start:two
 ```
 
-(ports 3001 and 3002; open one browser tab on each and both receive every ball.)
+This starts ports 3001 and 3002. Open one browser tab on each, and both receive every ball in the same order.
+
+**Small-server tuning (free plan):** bounded per-client send queues (a slow client is disconnected and replays on reconnect), a cheap `/api/health`, at most one commentary request at a time with a small queue, and a drift-corrected ball timer that never bowls a burst of catch-up balls after a pause.
 
 **What breaks first at 100,000 fans:**
 
@@ -146,8 +159,9 @@ Never commit your real `.env`. Copy `.env.example` and fill in your own values.
 | `JWT_EXPIRES_IN` | Token lifetime, default `24h` |
 | `ADMIN_EMAIL` | The account with this email becomes admin on signup |
 | `GROQ_API_KEY` | LLM for commentary, questions and moderation |
-| `SINGLE_INSTANCE` | `true` for one instance (no Redis lock); `false` for multi-instance |
-| `REDIS_URL` | Redis connection (multi-instance mode only) |
+| `SINGLE_INSTANCE` | `true` runs one instance with no Redis (used on Render). `false` enables multi-instance mode and needs `REDIS_URL`. Default is `false`. |
+| `REDIS_URL` | Redis connection, only used when `SINGLE_INSTANCE=false` |
+| `RENDER_EXTERNAL_URL` | Set automatically by Render, used by the built-in keep-alive ping |
 | `GOOGLE_CLIENT_ID` | Google sign-in |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Email for password reset |
 | `APP_URL` | Public address used in reset links |
@@ -180,14 +194,17 @@ npm test
 
 Tests cover auth and roles, the scorecard maths (wide, no-ball, wicket, over boundary), `seq` uniqueness, replay order, prediction locking, scoring and double predictions, chat rate limit and moderation, AI grounding, retention, and the API contract. Tests use an in-memory MongoDB, so they never touch the real database.
 
-## Deployment (Render)
+## Deployment (Render, free plan, one instance)
 
-1. Create a **Web Service** from the GitHub repo.
+1. Create a **Web Service** from the GitHub repo. Leave **Root Directory** blank and choose the **Free** instance type.
 2. Build command: `npm install && npm run build`. Start command: `npm start`.
-3. Add the environment variables above under **Environment**. Set `SINGLE_INSTANCE=true` and `APP_URL` to your Render link.
+3. Add the environment variables above under **Environment**. Set `NODE_VERSION=20`, `SINGLE_INSTANCE=true`, and do **not** set `REDIS_URL`. After the first deploy, set `APP_URL` to the Render link.
 4. In MongoDB Atlas, make sure **Network Access** allows Render (`0.0.0.0/0`).
-5. Add your Render link under **Authorized JavaScript origins** in Google Cloud for Google sign-in.
-6. Use the paid always-on plan or an uptime pinger, because the free plan sleeps after inactivity.
+5. Add the Render link under **Authorized JavaScript origins** in Google Cloud, for Google sign-in.
+6. **Keep it awake:** the free plan sleeps after about 15 minutes without traffic, which would pause the simulator. A built-in keep-alive pings `/api/health`, and a free UptimeRobot monitor also calls `https://<your-app>.onrender.com/api/health` every 5 minutes.
+7. Check the live link: `/api/health` returns `{"status":"ok"}`, balls arrive on their own, and the app works on a phone using mobile data.
+
+**Live-link caveats:** the free plan has 0.1 CPU and 512 MB RAM, so the app can restart now and then. Reconnect replay and automatic reconnection cover this, so fans do not miss a ball. I ran the large load test locally and only a small one against the live link, to avoid crashing the free service.
 
 ## Bonus features
 
@@ -212,7 +229,8 @@ AI coding tools wrote much of the first version of the code, and I reviewed, tes
 ## Known limitations
 
 - The demo is a simulation with random outcomes.
-- Free-tier hosting limits the number of connections I could test.
+- The live link runs on a free plan (0.1 CPU, 512 MB) with one instance, so it is not sized for very large crowds. Scaling beyond that needs more instances behind a load balancer, which the Redis mode is built for.
+- The free plan can restart or sleep, so a monitor keeps it awake. Short pauses are possible.
 - Wicket push depends on the browser allowing notifications.
 - Old balls are deleted after the retention window, so very old history is not kept.
 
