@@ -32,6 +32,16 @@ export default function WicketAlertsButton({ matchId, user, isOffline = false })
   const [errorReason, setErrorReason] = useState('');
   const [message, setMessage] = useState('');
   const [testing, setTesting] = useState(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+
+  // Tick down the 30-second client-side cooldown timer after a test alert is sent.
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return undefined;
+    const timer = setTimeout(() => {
+      setCooldownSeconds((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [cooldownSeconds]);
 
   // Always sync UI state from the real browser subscription on load.
   useEffect(() => {
@@ -147,13 +157,17 @@ export default function WicketAlertsButton({ matchId, user, isOffline = false })
   }
 
   async function handleSendTest() {
-    if (isOffline || testing || status !== 'on') return;
+    if (isOffline || testing || cooldownSeconds > 0 || status !== 'on') return;
     setTesting(true);
     setMessage('');
     try {
       await sendTestPushApi();
-      setMessage('Test alert sent! Check your notifications.');
+      setCooldownSeconds(30);
+      setMessage('Sent. Check your notifications.');
     } catch (err) {
+      if (err?.status === 429) {
+        setCooldownSeconds((prev) => (prev > 0 ? prev : 30));
+      }
       setMessage(`Error: ${err?.message || 'Could not send test alert.'}`);
     } finally {
       setTesting(false);
@@ -199,10 +213,14 @@ export default function WicketAlertsButton({ matchId, user, isOffline = false })
         <button
           type="button"
           className="bell-test-btn"
-          disabled={isOffline || testing}
+          disabled={isOffline || testing || cooldownSeconds > 0}
           onClick={handleSendTest}
         >
-          {testing ? 'Sending…' : 'Send test alert'}
+          {testing
+            ? 'Sending…'
+            : cooldownSeconds > 0
+            ? `Send test alert (${cooldownSeconds}s)`
+            : 'Send test alert'}
         </button>
       )}
 

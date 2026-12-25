@@ -2138,25 +2138,30 @@ body {
 }
 
 .bell-test-btn {
-  min-height: 36px;
-  padding: 5px 11px;
-  border-radius: var(--r-pill);
-  border: 1px solid var(--info-border);
-  background: var(--info-soft);
-  color: var(--info-text);
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
   font-family: inherit;
   font-size: var(--fs-xs);
-  font-weight: 700;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
   cursor: pointer;
-  transition: opacity 0.15s ease, background-color 0.15s ease;
+  transition: color 0.15s ease, opacity 0.15s ease;
 }
 
 .bell-test-btn:hover:not(:disabled) {
-  opacity: 0.9;
+  color: var(--text);
 }
 
 .bell-test-btn:disabled {
-  opacity: 0.58;
+  opacity: 0.55;
+  text-decoration: none;
   cursor: not-allowed;
 }
 
