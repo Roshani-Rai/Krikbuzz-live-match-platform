@@ -197,7 +197,7 @@ Tests cover auth and roles, the scorecard maths (wide, no-ball, wicket, over bou
 ## Deployment (Render, free plan, one instance)
 
 1. Create a **Web Service** from the GitHub repo. Leave **Root Directory** blank and choose the **Free** instance type.
-2. Build command: `npm install && npm run build`. Start command: `npm start`.
+2. Build command: `npm install && npm run build:all`. Start command: `npm start`.
 3. Add the environment variables above under **Environment**. Set `NODE_VERSION=20`, `SINGLE_INSTANCE=true`, and do **not** set `REDIS_URL`. After the first deploy, set `APP_URL` to the Render link.
 4. In MongoDB Atlas, make sure **Network Access** allows Render (`0.0.0.0/0`).
 5. Add the Render link under **Authorized JavaScript origins** in Google Cloud, for Google sign-in.

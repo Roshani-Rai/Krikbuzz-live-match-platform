@@ -60,7 +60,7 @@ export function createApp({ serveStatic = true, clientDistPath = DEFAULT_CLIENT_
 
   if (serveStatic && fs.existsSync(clientDistPath)) {
     app.use(express.static(clientDistPath));
-    app.get(/^(?!\/api).*/, (_req, res) => {
+    app.get(/^(?!\/(?:api|ws)(?:\/|$)).*/, (_req, res) => {
       res.sendFile(path.join(clientDistPath, 'index.html'));
     });
   }

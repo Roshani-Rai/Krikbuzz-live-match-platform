@@ -3,12 +3,14 @@ services:
     name: krikbuzz-live
     runtime: node
     plan: free
-    buildCommand: npm --prefix server install --omit=dev && npm --prefix client install --include=dev && npm run build
+    buildCommand: npm install && npm run build:all
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: SINGLE_INSTANCE
+        value: "true"
       - key: MONGODB_URI
         sync: false
       - key: JWT_SECRET
