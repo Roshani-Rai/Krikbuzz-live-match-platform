@@ -139,17 +139,22 @@ async function start() {
     console.log(`[${instanceId}] Simulator STANDBY — another instance holds the Redis lock.`);
   }
 
-  const retentionScheduler = startRetentionScheduler({
-    isLeader: () => leaderElector.isLeader,
-  });
+  let retentionScheduler = null;
 
   server.listen(port, () => {
     console.log(`[${instanceId}] Krikbuzz Live listening on http://localhost:${port}`);
     console.log(`[${instanceId}] WebSocket hub listening on ws://localhost:${port}/ws`);
+    // Run retention cleanup shortly after listening and then every 10 minutes on the leader only.
+    retentionScheduler = startRetentionScheduler({
+      isLeader: () => leaderElector.isLeader,
+    });
   });
 
   async function shutdown() {
-    retentionScheduler.stop();
+    if (retentionScheduler) {
+      retentionScheduler.stop();
+      retentionScheduler = null;
+    }
     await leaderElector.stop();
     if (simulator) {
       simulator.stop();

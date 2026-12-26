@@ -114,6 +114,12 @@ export function getMatchBallsApi(matchId, since = 0) {
   return request(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`);
 }
 
+export function getOlderMatchBallsApi(matchId, beforeSeq) {
+  return request(
+    `/api/matches/${encodeURIComponent(matchId)}/balls?before=${encodeURIComponent(beforeSeq)}`
+  );
+}
+
 export function simulateBallApi(matchId) {
   return request(`/api/matches/${encodeURIComponent(matchId)}/simulate`, {
     method: 'POST',

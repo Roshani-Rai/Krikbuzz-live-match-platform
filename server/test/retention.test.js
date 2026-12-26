@@ -1,4 +1,4 @@
-import { describe, it, before, after, beforeEach } from 'node:test';
+import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import WebSocket from 'ws';
@@ -14,8 +14,15 @@ import { LeaderboardScore } from '../src/models/LeaderboardScore.js';
 import { InningsSummary } from '../src/models/InningsSummary.js';
 import { ChatMessage } from '../src/models/ChatMessage.js';
 import { PasswordReset } from '../src/models/PasswordReset.js';
+import { PushSubscription } from '../src/models/PushSubscription.js';
+import { WicketPushLog } from '../src/models/WicketPushLog.js';
 import { ensureDemoMatch } from '../src/services/simulator.js';
 import { recordBall } from '../src/services/ballService.js';
+import {
+  resetCustomPushSender,
+  sendWicketNotifications,
+  setCustomPushSender,
+} from '../src/services/pushService.js';
 import { attachWebSocketHub } from '../src/ws/hub.js';
 import {
   evaluateStoragePolicy,
@@ -34,7 +41,31 @@ function hasIxScan(planNode) {
   return false;
 }
 
-describe('Database retention, snapshot replay, and storage monitoring', () => {
+function makeBulkBalls(matchId, startSeq, count, { createdAt = new Date(), cycle = 1 } = {}) {
+  const docs = [];
+  for (let i = 0; i < count; i += 1) {
+    const seq = startSeq + i;
+    docs.push({
+      matchId,
+      seq,
+      cycle,
+      innings: 1,
+      over: Math.floor((seq - 1) / 6),
+      ballInOver: ((seq - 1) % 6) + 1,
+      runs: 1,
+      extraType: 'none',
+      isLegal: true,
+      wicket: false,
+      batter: 'Rohit Sharma',
+      bowler: 'Pat Cummins',
+      commentary: `Ball ${seq} commentary`,
+      createdAt,
+    });
+  }
+  return docs;
+}
+
+describe('Database retention (48h), capped replay, and notification cleanup', () => {
   let mongod;
   let app;
   let server;
@@ -56,6 +87,8 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
       InningsSummary.syncIndexes(),
       ChatMessage.syncIndexes(),
       PasswordReset.syncIndexes(),
+      PushSubscription.syncIndexes(),
+      WicketPushLog.syncIndexes(),
     ]);
     app = createApp({ serveStatic: false });
   });
@@ -68,6 +101,7 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
   });
 
   beforeEach(async () => {
+    resetCustomPushSender();
     if (wsHub) {
       await wsHub.close();
       wsHub = null;
@@ -86,8 +120,14 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
       InningsSummary.deleteMany({}),
       ChatMessage.deleteMany({}),
       PasswordReset.deleteMany({}),
+      PushSubscription.deleteMany({}),
+      WicketPushLog.deleteMany({}),
     ]);
     await ensureDemoMatch();
+  });
+
+  afterEach(() => {
+    resetCustomPushSender();
   });
 
   async function signup(email, name) {
@@ -98,10 +138,19 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
     return { token: res.body.token, user: res.body.user };
   }
 
-  it('defines required indexes (including TTL) and uses an index scan for retention cleanup queries', async () => {
+  async function startWsServer() {
+    server = http.createServer(app);
+    wsHub = attachWebSocketHub(server, { pingIntervalMs: 60_000, heartbeatIntervalMs: 60_000 });
+    await wsHub.ready;
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    wsUrl = `ws://127.0.0.1:${port}/ws`;
+  }
+
+  it('defines required indexes (including createdAt and TTL) and uses IXSCAN for cleanup queries', async () => {
     const ballIndexes = await Ball.collection.indexes();
     assert.ok(ballIndexes.some((i) => i.key.matchId === 1 && i.key.seq === 1 && i.unique === true));
-    assert.ok(ballIndexes.some((i) => i.key.matchId === 1 && i.key.cycle === 1));
+    assert.ok(ballIndexes.some((i) => i.key.createdAt === 1));
 
     const predIndexes = await Prediction.collection.indexes();
     assert.ok(
@@ -115,20 +164,32 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
           i.unique === true
       )
     );
+    assert.ok(
+      predIndexes.some((i) => i.key.matchId === 1 && i.key.scored === 1 && i.key.createdAt === 1)
+    );
 
     const chatIndexes = await ChatMessage.collection.indexes();
     const chatTtl = chatIndexes.find((i) => i.key.createdAt === 1);
     assert.ok(chatTtl && chatTtl.expireAfterSeconds === 86400);
 
+    const notifIndexes = await WicketPushLog.collection.indexes();
+    const notifTtl = notifIndexes.find((i) => i.key.createdAt === 1);
+    assert.ok(notifTtl && notifTtl.expireAfterSeconds === 48 * 3600);
+
     const resetIndexes = await PasswordReset.collection.indexes();
     const resetTtl = resetIndexes.find((i) => i.key.expiresAt === 1);
     assert.ok(resetTtl && resetTtl.expireAfterSeconds === 0);
 
+    const summaryIndexes = await InningsSummary.collection.indexes();
+    assert.ok(summaryIndexes.some((i) => i.key.matchId === 1 && i.key.createdAt === -1));
+
+    const subIndexes = await PushSubscription.collection.indexes();
+    assert.ok(subIndexes.some((i) => i.key.updatedAt === 1));
+
     // Explain check on cleanup query confirms IXSCAN (never COLLSCAN).
     const explain = await Ball.find({
       matchId: 'demo',
-      seq: { $gte: 1 },
-      cycle: { $lt: 3 },
+      seq: { $lt: 100 },
       createdAt: { $lt: new Date() },
     })
       .sort({ seq: 1 })
@@ -138,86 +199,48 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
     assert.equal(hasIxScan(explain.queryPlanner.winningPlan), true);
   });
 
-  it('deletes old balls beyond 2 cycles in batches, keeps recent cycles/leaderboards/summaries, and preserves monotonic seq', async () => {
+  it('deletes balls older than 48h in batches, keeps newer balls and the newest 50, cleans old scored predictions & summaries, and keeps monotonic seq', async () => {
     const fan = await signup('fan@example.com', 'Fan');
-    const oldTime = new Date(Date.now() - 72 * 3600 * 1000); // 72h ago (> 48h window)
+    const oldTime = new Date(Date.now() - 72 * 3600 * 1000); // 72h ago (> 48h)
+    const freshTime = new Date(Date.now() - 2 * 3600 * 1000); // 2h ago (within 48h)
 
-    // Cycle 1: 5 old balls (eligible for deletion once match is in cycle 4).
-    for (let i = 1; i <= 5; i += 1) {
-      await recordBall('demo', {
-        cycle: 1,
-        innings: 1,
-        over: 0,
-        ballInOver: i,
-        runs: 1,
-        extraType: 'none',
-        isLegal: true,
-        wicket: false,
-        batter: 'Rohit',
-        bowler: 'Cummins',
-        createdAt: oldTime,
-      });
-    }
-    // Cycle 2: 2 old balls (also older than latest 2 cycles when in cycle 4 -> delete).
-    for (let i = 1; i <= 2; i += 1) {
-      await recordBall('demo', {
-        cycle: 2,
-        innings: 1,
-        over: 0,
-        ballInOver: i,
-        runs: 4,
-        extraType: 'none',
-        isLegal: true,
-        wicket: false,
-        batter: 'Rohit',
-        bowler: 'Cummins',
-        createdAt: oldTime,
-      });
-    }
-    // Cycle 3 (previous cycle) with OLD timestamp -> MUST be kept!
-    const prevCycleBall = await recordBall('demo', {
-      cycle: 3,
-      innings: 1,
-      over: 0,
-      ballInOver: 1,
-      runs: 6,
-      extraType: 'none',
-      isLegal: true,
-      wicket: false,
-      batter: 'Virat',
-      bowler: 'Starc',
-      createdAt: oldTime,
-    });
-    // Cycle 4 (current cycle) -> MUST be kept!
-    const currCycleBall = await recordBall('demo', {
-      cycle: 4,
-      innings: 1,
-      over: 0,
-      ballInOver: 1,
-      runs: 2,
-      extraType: 'none',
-      isLegal: true,
-      wicket: false,
-      batter: 'Virat',
-      bowler: 'Starc',
-    });
+    // Seed 65 old balls (seq 1..65) and 5 fresh balls (seq 66..70).
+    // Total = 70. Newest 50 protected = seq 21..70.
+    // Eligible to delete = seq 1..20 (20 balls, older than 48h and outside newest 50).
+    await Ball.insertMany([
+      ...makeBulkBalls('demo', 1, 65, { createdAt: oldTime, cycle: 1 }),
+      ...makeBulkBalls('demo', 66, 5, { createdAt: freshTime, cycle: 1 }),
+    ]);
+    await Match.updateOne({ _id: 'demo' }, { $set: { lastSeq: 70, cycle: 1 } });
 
-    await Match.updateOne({ _id: 'demo' }, { $set: { cycle: 4 } });
-
-    // Seed leaderboard score, innings summary, and scored old prediction.
+    // Seed leaderboard score (must survive).
     await LeaderboardScore.create({
       matchId: 'demo',
       userId: fan.user.id,
       userName: fan.user.name,
       points: 20,
     });
-    await InningsSummary.create({
+
+    // Seed 2 old innings summaries -> older one deleted, latest one kept!
+    const oldSummary1 = await InningsSummary.create({
       matchId: 'demo',
       cycle: 1,
       innings: 1,
-      highlights: ['A', 'B', 'C'],
+      status: 'ready',
+      highlights: ['Old 1', 'Old 2', 'Old 3'],
+      createdAt: oldTime,
     });
-    const oldPred = await Prediction.create({
+    const latestSummary = await InningsSummary.create({
+      matchId: 'demo',
+      cycle: 1,
+      innings: 2,
+      status: 'ready',
+      highlights: ['Latest 1', 'Latest 2', 'Latest 3'],
+      createdAt: oldTime,
+    });
+
+    // Seed 1 scored old prediction (delete) and 1 unscored old prediction (keep).
+    const scoredPred = await Prediction.create({
       matchId: 'demo',
       userId: fan.user.id,
       userName: fan.user.name,
@@ -228,53 +251,149 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
       scored: true,
       pointsAwarded: 10,
     });
-    await Prediction.collection.updateOne({ _id: oldPred._id }, { $set: { createdAt: oldTime } });
-
-    // Run cleanup with small batchSize=2 to exercise multi-batch deletion.
-    const cleanup = await runRetentionCleanup({
-      ballRetentionHours: 48,
-      batchSize: 2,
-      pauseMs: 0,
-      statsProvider: async () => ({ dataSizeBytes: 1024, storageSizeBytes: 2048 }),
-      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    const unscoredPred = await Prediction.create({
+      matchId: 'demo',
+      userId: fan.user.id,
+      userName: fan.user.name,
+      cycle: 1,
+      innings: 1,
+      over: 1,
+      bucket: '6-10',
+      scored: false,
     });
-
-    assert.equal(cleanup.deletedBalls, 7);
-    assert.equal(cleanup.deletedPredictions, 1);
-    assert.ok(cleanup.batchesRun >= 4);
-
-    // Cycles 3 & 4 survived intact.
-    const remainingBalls = await Ball.find({ matchId: 'demo' }).sort({ seq: 1 }).lean();
-    assert.deepEqual(
-      remainingBalls.map((b) => b.seq),
-      [prevCycleBall.ball.seq, currCycleBall.ball.seq]
+    await Prediction.collection.updateMany(
+      { _id: { $in: [scoredPred._id, unscoredPred._id] } },
+      { $set: { createdAt: oldTime } }
     );
 
-    // Users, leaderboard totals, and innings summaries survived untouched.
-    assert.equal(await User.countDocuments({}), 1);
-    assert.equal(await LeaderboardScore.countDocuments({}), 1);
-    assert.equal((await LeaderboardScore.findOne({})).points, 20);
-    assert.equal(await InningsSummary.countDocuments({}), 1);
+    const logLines = [];
+    const cleanup = await runRetentionCleanup({
+      ballRetentionHours: 48,
+      batchSize: 6,
+      pauseMs: 0,
+      statsProvider: async () => ({ dataSizeBytes: 1024, storageSizeBytes: 2048 }),
+      logger: {
+        log: (msg) => logLines.push(msg),
+        warn: () => {},
+        error: () => {},
+      },
+    });
 
-    // Seq keeps increasing monotonically after deletion (never resets or reuses).
-    const afterCleanup = await recordBall('demo', {
-      cycle: 4,
+    assert.equal(cleanup.deletedBalls, 20);
+    assert.equal(cleanup.deletedPredictions, 1);
+    assert.equal(cleanup.deletedSummaries, 1);
+    assert.equal(cleanup.batchesRun, 4); // 6 + 6 + 6 + 2 = 20
+    assert.equal(typeof cleanup.durationMs, 'number');
+    assert.equal(logLines.length, 1);
+    assert.match(logLines[0], /ms/);
+
+    const remainingBalls = await Ball.find({ matchId: 'demo' }).sort({ seq: 1 }).lean();
+    assert.equal(remainingBalls.length, 50);
+    assert.equal(remainingBalls[0].seq, 21);
+    assert.equal(remainingBalls[49].seq, 70);
+
+    // Users, leaderboard totals, unscored prediction, and latest summary survived.
+    assert.equal(await User.countDocuments({}), 1);
+    assert.equal((await LeaderboardScore.findOne({})).points, 20);
+    assert.equal(await Prediction.countDocuments({ _id: unscoredPred._id }), 1);
+    assert.equal(await Prediction.countDocuments({ _id: scoredPred._id }), 0);
+    assert.equal(await InningsSummary.countDocuments({ _id: oldSummary1._id }), 0);
+    assert.equal(await InningsSummary.countDocuments({ _id: latestSummary._id }), 1);
+
+    // seq keeps increasing monotonically after cleanup with no duplicates.
+    const nextBall = await recordBall('demo', {
+      cycle: 1,
       innings: 1,
-      over: 0,
-      ballInOver: 2,
-      runs: 0,
+      over: 12,
+      ballInOver: 1,
+      runs: 4,
       extraType: 'none',
       isLegal: true,
       wicket: false,
       batter: 'Virat',
       bowler: 'Starc',
     });
-    assert.equal(afterCleanup.ball.seq, currCycleBall.ball.seq + 1);
+    assert.equal(nextBall.ball.seq, 71);
   });
 
-  it('triggers warnings at 70% storage and shortens retention to 6h at 90%', () => {
+  it('always keeps the newest 50 balls even when ALL balls are older than 48h', async () => {
+    const oldTime = new Date(Date.now() - 10 * 24 * 3600 * 1000); // 10 days ago
+    await Ball.insertMany(makeBulkBalls('demo', 1, 50, { createdAt: oldTime }));
+    await Match.updateOne({ _id: 'demo' }, { $set: { lastSeq: 50 } });
+
+    const cleanup = await runRetentionCleanup({
+      ballRetentionHours: 48,
+      pauseMs: 0,
+      statsProvider: async () => ({ dataSizeBytes: 100, storageSizeBytes: 200 }),
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+
+    assert.equal(cleanup.deletedBalls, 0);
+    assert.equal(await Ball.countDocuments({ matchId: 'demo' }), 50);
+  });
+
+  it('keeps active push subscriptions, removes ones inactive > 7 days, and removes on HTTP 410', async () => {
+    const activeUser = await signup('active-sub@example.com', 'Active');
+    const staleUser = await signup('stale-sub@example.com', 'Stale');
+    const goneUser = await signup('gone-sub@example.com', 'Gone');
+
+    const activeSub = await PushSubscription.create({
+      userId: activeUser.user.id,
+      matchId: 'demo',
+      endpoint: 'https://push.example.com/active',
+      keys: { p256dh: 'p1', auth: 'a1' },
+    });
+    const staleSub = await PushSubscription.create({
+      userId: staleUser.user.id,
+      matchId: 'demo',
+      endpoint: 'https://push.example.com/stale',
+      keys: { p256dh: 'p2', auth: 'a2' },
+    });
+    const goneSub = await PushSubscription.create({
+      userId: goneUser.user.id,
+      matchId: 'demo',
+      endpoint: 'https://push.example.com/gone-410',
+      keys: { p256dh: 'p3', auth: 'a3' },
+    });
+
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3600 * 1000);
+    await PushSubscription.collection.updateOne(
+      { _id: staleSub._id },
+      { $set: { updatedAt: eightDaysAgo } }
+    );
+
+    const cleanup = await runRetentionCleanup({
+      pauseMs: 0,
+      statsProvider: async () => ({ dataSizeBytes: 100, storageSizeBytes: 200 }),
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    assert.equal(cleanup.deletedPushSubscriptions, 1);
+    assert.equal(await PushSubscription.countDocuments({ _id: activeSub._id }), 1);
+    assert.equal(await PushSubscription.countDocuments({ _id: staleSub._id }), 0);
+    assert.equal(await PushSubscription.countDocuments({ _id: goneSub._id }), 1);
+
+    // HTTP 410 during push send deletes that subscription while keeping the active one.
+    setCustomPushSender(async (target) => {
+      if (target.endpoint === goneSub.endpoint) {
+        const err = new Error('Gone');
+        err.statusCode = 410;
+        throw err;
+      }
+    });
+
+    const pushRes = await sendWicketNotifications(
+      { matchId: 'demo', seq: 99, wicket: true, batter: 'Rohit' },
+      { runs: 10, wickets: 1, overs: '1.0' }
+    );
+    assert.equal(pushRes.sent, 1);
+    assert.equal(pushRes.removed, 1);
+    assert.equal(await PushSubscription.countDocuments({ _id: activeSub._id }), 1);
+    assert.equal(await PushSubscription.countDocuments({ _id: goneSub._id }), 0);
+  });
+
+  it('triggers a warning when data size passes 70% of DB_SIZE_LIMIT_MB and shortens retention at 90%', () => {
     const ok = evaluateStoragePolicy({
-      storageSizeBytes: 50 * 1024 * 1024,
+      dataSizeBytes: 50 * 1024 * 1024,
       dbSizeLimitMb: 512,
       ballRetentionHours: 48,
     });
@@ -282,7 +401,7 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
     assert.equal(ok.effectiveBallRetentionHours, 48);
 
     const warn = evaluateStoragePolicy({
-      storageSizeBytes: 380 * 1024 * 1024,
+      dataSizeBytes: 380 * 1024 * 1024,
       dbSizeLimitMb: 512,
       ballRetentionHours: 48,
     });
@@ -290,7 +409,7 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
     assert.equal(warn.effectiveBallRetentionHours, 48);
 
     const critical = evaluateStoragePolicy({
-      storageSizeBytes: 470 * 1024 * 1024,
+      dataSizeBytes: 470 * 1024 * 1024,
       dbSizeLimitMb: 512,
       ballRetentionHours: 48,
     });
@@ -298,34 +417,43 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
     assert.equal(critical.effectiveBallRetentionHours, 6);
   });
 
-  it('runs scheduled cleanup strictly on the single leader instance', async () => {
-    let calls = 0;
+  it('runs scheduled cleanup strictly on the single leader instance (including initial run)', async () => {
+    let leaderCalls = 0;
+    let standbyCalls = 0;
     const leaderSched = startRetentionScheduler({
       isLeader: () => true,
+      initialDelayMs: 10,
       intervalMs: 60_000,
       cleanupFn: async () => {
-        calls += 1;
+        leaderCalls += 1;
       },
     });
     const standbySched = startRetentionScheduler({
       isLeader: () => false,
+      initialDelayMs: 10,
       intervalMs: 60_000,
       cleanupFn: async () => {
-        calls += 1;
+        standbyCalls += 1;
       },
     });
 
+    await new Promise((resolve) => setTimeout(resolve, 60));
     await leaderSched.tick();
     await standbySched.tick();
 
     leaderSched.stop();
     standbySched.stop();
-    assert.equal(calls, 1);
+    assert.equal(leaderCalls, 2); // 1 initial + 1 explicit tick
+    assert.equal(standbyCalls, 0);
   });
 
-  it('serves GET /api/admin/stats strictly to admins with ball count, oldest seq, dbStats, and lastCleanup', async () => {
+  it('serves GET /api/admin/stats strictly to admins with ballCount, oldestBallCreatedAt, dbStats, and lastCleanup', async () => {
     const fan = await signup('fan-stats@example.com', 'Fan');
     const admin = await signup('admin@krikbuzz.test', 'Admin');
+
+    const oldestDate = new Date('2026-12-20T00:00:00.000Z');
+    await Ball.insertMany(makeBulkBalls('demo', 1, 3, { createdAt: oldestDate }));
+    await Match.updateOne({ _id: 'demo' }, { $set: { lastSeq: 3 } });
 
     await request(app).get('/api/admin/stats').expect(401);
     await request(app)
@@ -338,72 +466,72 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
       .set('Authorization', `Bearer ${admin.token}`)
       .expect(200);
 
-    assert.equal(typeof res.body.ballCount, 'number');
-    assert.ok('oldestSeq' in res.body);
+    assert.equal(res.body.ballCount, 3);
+    assert.equal(res.body.oldestBallCreatedAt, oldestDate.toISOString());
     assert.ok(res.body.dbStats && typeof res.body.dbStats.storageSizeBytes === 'number');
-    assert.ok(res.body.retention && res.body.retention.ballRetentionHours === 48);
+    assert.ok(typeof res.body.dbStats.dataSizeBytes === 'number');
+    assert.equal(res.body.retention.ballRetentionHours, 48);
+    assert.equal(res.body.retention.replayMaxBalls, 50);
+    assert.equal(res.body.retention.notificationRetentionHours, 48);
     assert.ok('lastCleanup' in res.body);
   });
 
-  it('sends exact replay inside retained window and snapshot when since is beyond retention', async () => {
-    server = http.createServer(app);
-    wsHub = attachWebSocketHub(server, { pingIntervalMs: 60_000, heartbeatIntervalMs: 60_000 });
-    await wsHub.ready;
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const { port } = server.address();
-    wsUrl = `ws://127.0.0.1:${port}/ws`;
-
+  it('caps WebSocket replay: exact 10 balls for small gap, single snapshot with missed=500 for big gap, and no popup on first load', async () => {
+    await startWsServer();
     const fan = await signup('replay@example.com', 'Replay Fan');
 
-    // Record 5 balls (seq 1..5), then simulate retention deleting seq 1..2 so oldestSeq = 3.
-    for (let i = 1; i <= 5; i += 1) {
-      await recordBall('demo', {
-        cycle: 1,
-        innings: 1,
-        over: 0,
-        ballInOver: i,
-        runs: 1,
-        extraType: 'none',
-        isLegal: true,
-        wicket: false,
-        batter: 'Rohit',
-        bowler: 'Starc',
-      });
-    }
-    await Ball.deleteMany({ matchId: 'demo', seq: { $lte: 2 } });
+    // Seed 550 balls (seq 1..550).
+    await Ball.insertMany(makeBulkBalls('demo', 1, 550, { cycle: 1 }));
+    await Match.updateOne({ _id: 'demo' }, { $set: { lastSeq: 550, cycle: 1, innings: 1 } });
 
-    // Reconnect INSIDE window (since=3, oldestSeq=3) -> exact ball replay (seq 4, 5).
-    const insideMsgs = [];
-    const insideWs = new WebSocket(`${wsUrl}?matchId=demo&since=3&token=${fan.token}`);
-    insideWs.on('message', (raw) => insideMsgs.push(JSON.parse(raw.toString())));
+    // 1. First load (since=0): newest 50 balls in ascending seq, NO snapshot/popup.
+    const firstMsgs = [];
+    const firstWs = new WebSocket(`${wsUrl}?matchId=demo&since=0&token=${fan.token}`);
+    firstWs.on('message', (raw) => firstMsgs.push(JSON.parse(raw.toString())));
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    firstWs.close();
+
+    assert.equal(firstMsgs.some((m) => m.type === 'snapshot'), false);
+    const firstBallSeqs = firstMsgs.filter((m) => m.type === 'ball').map((m) => m.seq);
+    assert.equal(firstBallSeqs.length, 50);
+    assert.equal(firstBallSeqs[0], 501);
+    assert.equal(firstBallSeqs[49], 550);
+
+    // 2. Small gap (missed 10: since=540): exact balls 541..550 in order, NO snapshot.
+    const smallMsgs = [];
+    const smallWs = new WebSocket(`${wsUrl}?matchId=demo&since=540&token=${fan.token}`);
+    smallWs.on('message', (raw) => smallMsgs.push(JSON.parse(raw.toString())));
     await new Promise((resolve) => setTimeout(resolve, 150));
-    insideWs.close();
+    smallWs.close();
 
+    assert.equal(smallMsgs.some((m) => m.type === 'snapshot'), false);
     assert.deepEqual(
-      insideMsgs.filter((m) => m.type === 'ball').map((m) => m.seq),
-      [4, 5]
+      smallMsgs.filter((m) => m.type === 'ball').map((m) => m.seq),
+      [541, 542, 543, 544, 545, 546, 547, 548, 549, 550]
     );
-    assert.equal(insideMsgs.some((m) => m.type === 'snapshot'), false);
 
-    // Reconnect BEYOND retention (since=1, oldestSeq=3) -> snapshot with missed:true & oldestSeq:3!
-    const outsideMsgs = [];
-    const outsideWs = new WebSocket(`${wsUrl}?matchId=demo&since=1&token=${fan.token}`);
-    outsideWs.on('message', (raw) => outsideMsgs.push(JSON.parse(raw.toString())));
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    // 3. Big gap (missed 500: since=50): ONE snapshot with newest 50, missed=500, shown=50, server scoreboard totals = 550 runs.
+    const bigMsgs = [];
+    const bigWs = new WebSocket(`${wsUrl}?matchId=demo&since=50&token=${fan.token}`);
+    bigWs.on('message', (raw) => bigMsgs.push(JSON.parse(raw.toString())));
+    await new Promise((resolve) => setTimeout(resolve, 180));
 
-    const snap = outsideMsgs.find((m) => m.type === 'snapshot');
-    assert.ok(snap, 'Expected a snapshot message when since < oldestSeq - 1');
-    assert.equal(snap.missed, true);
-    assert.equal(snap.oldestSeq, 3);
-    assert.deepEqual(snap.lastBalls.map((b) => b.seq), [3, 4, 5]);
-    assert.ok(snap.scoreboard && snap.scoreboard.current);
+    const snapshots = bigMsgs.filter((m) => m.type === 'snapshot');
+    assert.equal(snapshots.length, 1);
+    const snap = snapshots[0];
+    assert.equal(snap.missed, 500);
+    assert.equal(snap.shown, 50);
+    assert.equal(snap.balls.length, 50);
+    assert.equal(snap.balls[0].seq, 501);
+    assert.equal(snap.balls[49].seq, 550);
+    assert.equal(snap.scoreboard.current.runs, 550);
 
-    // Live balls after snapshot continue flowing seamlessly.
+    // Live ball 551 arrives after snapshot seamlessly.
     await recordBall('demo', {
       cycle: 1,
       innings: 1,
-      over: 0,
-      ballInOver: 6,
+      over: 91,
+      ballInOver: 5,
       runs: 4,
       extraType: 'none',
       isLegal: true,
@@ -412,11 +540,40 @@ describe('Database retention, snapshot replay, and storage monitoring', () => {
       bowler: 'Starc',
     });
     await new Promise((resolve) => setTimeout(resolve, 120));
-    outsideWs.close();
+    bigWs.close();
 
     assert.deepEqual(
-      outsideMsgs.filter((m) => m.type === 'ball').map((m) => m.seq),
-      [6]
+      bigMsgs.filter((m) => m.type === 'ball').map((m) => m.seq),
+      [551]
     );
+  });
+
+  it('GET /api/matches/:id/balls?since= returns exact results for small gaps and truncated:true for big gaps', async () => {
+    await Ball.insertMany(makeBulkBalls('demo', 1, 550, { cycle: 1 }));
+    await Match.updateOne({ _id: 'demo' }, { $set: { lastSeq: 550 } });
+
+    // Small gap (10 balls): exact { balls }, no truncated/missed fields.
+    const smallRes = await request(app).get('/api/matches/demo/balls?since=540').expect(200);
+    assert.deepEqual(
+      smallRes.body.balls.map((b) => b.seq),
+      [541, 542, 543, 544, 545, 546, 547, 548, 549, 550]
+    );
+    assert.equal('truncated' in smallRes.body, false);
+    assert.equal('missed' in smallRes.body, false);
+
+    // Big gap (500 balls): truncated: true, missed: 500, newest 50 ascending.
+    const bigRes = await request(app).get('/api/matches/demo/balls?since=50').expect(200);
+    assert.equal(bigRes.body.truncated, true);
+    assert.equal(bigRes.body.missed, 500);
+    assert.equal(bigRes.body.balls.length, 50);
+    assert.equal(bigRes.body.balls[0].seq, 501);
+    assert.equal(bigRes.body.balls[49].seq, 550);
+
+    // Load older cursor (?before=501): returns seq 451..500 ascending with hasMore=true.
+    const olderRes = await request(app).get('/api/matches/demo/balls?before=501').expect(200);
+    assert.equal(olderRes.body.hasMore, true);
+    assert.equal(olderRes.body.balls.length, 50);
+    assert.equal(olderRes.body.balls[0].seq, 451);
+    assert.equal(olderRes.body.balls[49].seq, 500);
   });
 });

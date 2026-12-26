@@ -11,6 +11,7 @@ import {
 import { getRecentChatMessages, postChatMessage } from '../services/chatService.js';
 import { askMatch } from '../services/askService.js';
 import { getLatestInningsSummary } from '../services/summaryService.js';
+import { getReplayMaxBalls } from '../config.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
 
 const router = Router();
@@ -49,6 +50,31 @@ router.get('/:id/balls', async (req, res, next) => {
       return res.status(404).json({ error: 'Match not found' });
     }
 
+    const maxBalls = getReplayMaxBalls();
+
+    // Optional pagination cursor for "Load older" in the UI (additive; does not change ?since= contract).
+    if (req.query.before !== undefined && req.query.before !== '') {
+      const rawBefore = String(req.query.before);
+      if (!/^\d+$/.test(rawBefore)) {
+        return res.status(400).json({ error: 'before must be a non-negative integer' });
+      }
+      const before = Number.parseInt(rawBefore, 10);
+      const olderDocs = await Ball.find({
+        matchId,
+        seq: { $lt: before },
+      })
+        .sort({ seq: -1 })
+        .limit(maxBalls + 1)
+        .lean();
+
+      const hasMore = olderDocs.length > maxBalls;
+      const olderBalls = olderDocs.slice(0, maxBalls).reverse().map(toPublicBall);
+      return res.status(200).json({
+        balls: olderBalls,
+        hasMore,
+      });
+    }
+
     let since = 0;
     if (req.query.since !== undefined && req.query.since !== '') {
       const raw = String(req.query.since);
@@ -58,15 +84,29 @@ router.get('/:id/balls', async (req, res, next) => {
       since = Number.parseInt(raw, 10);
     }
 
-    const balls = await Ball.find({
+    // Fetch newest (maxBalls + 1) after since using the (matchId, seq) index
+    // so large gaps never load thousands of balls into memory.
+    const docs = await Ball.find({
       matchId,
       seq: { $gt: since },
     })
-      .sort({ seq: 1 })
+      .sort({ seq: -1 })
+      .limit(maxBalls + 1)
       .lean();
 
+    if (docs.length > maxBalls) {
+      const latestSeq = Number(match.lastSeq) || 0;
+      const missed = Math.max(latestSeq - since, docs.length);
+      const newestBalls = docs.slice(0, maxBalls).reverse().map(toPublicBall);
+      return res.status(200).json({
+        balls: newestBalls,
+        truncated: true,
+        missed,
+      });
+    }
+
     return res.status(200).json({
-      balls: balls.map(toPublicBall),
+      balls: docs.reverse().map(toPublicBall),
     });
   } catch (err) {
     return next(err);

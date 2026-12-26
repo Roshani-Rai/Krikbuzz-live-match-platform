@@ -5,12 +5,13 @@ import {
   getLeaderboardApi,
   getMatchesApi,
   getMyPredictionsApi,
+  getOlderMatchBallsApi,
   meApi,
   simulateBallApi,
 } from '../auth/api.js';
 import { getToken } from '../auth/storage.js';
 import { createWsConnectionController } from '../utils/connectionManager.js';
-import { computeLiveScorecards } from '../utils/scorecard.js';
+import { applyBallToMatchScorecards, computeLiveScorecards } from '../utils/scorecard.js';
 import { loadScorecardSnapshot, saveScorecardSnapshot } from '../utils/offlineSnapshot.js';
 import { formatSavedTime } from '../utils/swStrategy.js';
 import MatchInfoCard from '../components/MatchInfoCard.jsx';
@@ -22,6 +23,7 @@ import InningsSummaryCard from '../components/InningsSummaryCard.jsx';
 import WicketAlertsButton from '../components/WicketAlertsButton.jsx';
 import CricketGroundView from '../components/CricketGroundView.jsx';
 import ConnectionBadge from '../components/ConnectionBadge.jsx';
+import LostBallsModal from '../components/LostBallsModal.jsx';
 import { FeedSkeleton, ScoreboardSkeleton } from '../components/Skeletons.jsx';
 import {
   IconAsk,
@@ -35,6 +37,8 @@ import {
   IconPredict,
   IconUser,
 } from '../components/Icons.jsx';
+
+const FEED_MAX_BALLS = 50;
 
 const MOBILE_TABS = [
   { id: 'live', label: 'Live', Icon: IconLive },
@@ -90,7 +94,12 @@ export default function MatchPage({
   onSessionExpired,
 }) {
   const [match, setMatch] = useState(null);
+  const [serverScoreboard, setServerScoreboard] = useState(null);
   const [balls, setBalls] = useState([]);
+  const [olderBalls, setOlderBalls] = useState([]);
+  const [hasMoreOlder, setHasMoreOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState('');
   const [leaderboard, setLeaderboard] = useState([]);
   const [lbLoading, setLbLoading] = useState(true);
   const [chatMessages, setChatMessages] = useState([]);
@@ -114,9 +123,10 @@ export default function MatchPage({
   );
   const [lastSavedAt, setLastSavedAt] = useState(() => loadScorecardSnapshot()?.updatedAt || null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState(() => Date.now());
-  const [snapshotNotice, setSnapshotNotice] = useState('');
+  const [lostBallsPopup, setLostBallsPopup] = useState(null);
 
   const lastSeqRef = useRef(0);
+  const appliedScoreSeqRef = useRef(0);
   const wsControllerRef = useRef(null);
   const userMenuRef = useRef(null);
   const onSessionExpiredRef = useRef(onSessionExpired);
@@ -126,11 +136,27 @@ export default function MatchPage({
     if (!incoming || incoming.length === 0) return;
     // Compute latestSeq synchronously BEFORE setBalls so React batching never drops it.
     let latestSeq = null;
+    const newForScore = [];
     for (const ball of incoming) {
-      if (typeof ball.seq === 'number' && ball.seq > lastSeqRef.current) {
+      if (typeof ball.seq !== 'number') continue;
+      if (ball.seq > lastSeqRef.current) {
         lastSeqRef.current = ball.seq;
         latestSeq = ball.seq;
       }
+      if (ball.seq > appliedScoreSeqRef.current) {
+        newForScore.push(ball);
+      }
+    }
+    if (newForScore.length > 0) {
+      newForScore.sort((a, b) => a.seq - b.seq);
+      appliedScoreSeqRef.current = newForScore[newForScore.length - 1].seq;
+      setServerScoreboard((prev) => {
+        let next = prev;
+        for (const ball of newForScore) {
+          next = applyBallToMatchScorecards(next, ball);
+        }
+        return next;
+      });
     }
     setBalls((prev) => {
       const bySeq = new Map(prev.map((b) => [b.seq, b]));
@@ -138,7 +164,15 @@ export default function MatchPage({
         if (typeof ball.seq !== 'number') continue;
         bySeq.set(ball.seq, ball);
       }
-      return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+      const sorted = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+      if (sorted.length > FEED_MAX_BALLS) {
+        setHasMoreOlder(true);
+        return sorted.slice(-FEED_MAX_BALLS);
+      }
+      if (sorted.length > 0 && sorted[0].seq > 1) {
+        setHasMoreOlder(true);
+      }
+      return sorted;
     });
     if (latestSeq !== null) {
       setLastUpdatedAt(Date.now());
@@ -163,6 +197,13 @@ export default function MatchPage({
       const list = matchesData.matches || [];
       const activeMatch = list.find((m) => m.id === 'demo') || list[0] || null;
       setMatch(activeMatch);
+      if (activeMatch?.scorecard) {
+        setServerScoreboard(activeMatch.scorecard);
+        appliedScoreSeqRef.current = Math.max(
+          appliedScoreSeqRef.current,
+          Number(activeMatch.lastSeq) || 0
+        );
+      }
       setError('');
       if (activeMatch) {
         const savedAt = saveScorecardSnapshot({ match: activeMatch, balls: [] });
@@ -195,6 +236,13 @@ export default function MatchPage({
       const snapshot = loadScorecardSnapshot();
       if (snapshot && snapshot.match) {
         setMatch(snapshot.match);
+        if (snapshot.match.scorecard) {
+          setServerScoreboard(snapshot.match.scorecard);
+          appliedScoreSeqRef.current = Math.max(
+            appliedScoreSeqRef.current,
+            Number(snapshot.match.lastSeq) || 0
+          );
+        }
         if (Array.isArray(snapshot.balls) && snapshot.balls.length > 0) {
           mergeBalls(snapshot.balls);
         }
@@ -338,24 +386,32 @@ export default function MatchPage({
       },
       onMessage: (msg) => {
         if (msg.type === 'snapshot') {
-          const snapshotBalls = Array.isArray(msg.lastBalls) ? msg.lastBalls : [];
+          const snapshotBalls = Array.isArray(msg.balls)
+            ? msg.balls.slice(-FEED_MAX_BALLS)
+            : [];
           let maxSeq = lastSeqRef.current;
           for (const b of snapshotBalls) {
             if (typeof b.seq === 'number' && b.seq > maxSeq) {
               maxSeq = b.seq;
             }
           }
-          if (typeof msg.oldestSeq === 'number' && msg.oldestSeq - 1 > maxSeq) {
-            maxSeq = msg.oldestSeq - 1;
-          }
           lastSeqRef.current = maxSeq;
+          appliedScoreSeqRef.current = maxSeq;
           setBalls(snapshotBalls);
+          setOlderBalls([]);
+          setOlderError('');
+          setHasMoreOlder(snapshotBalls.length > 0 && snapshotBalls[0].seq > 1);
           if (msg.scoreboard) {
+            setServerScoreboard(msg.scoreboard);
             setMatch((prev) => (prev ? { ...prev, scorecard: msg.scoreboard } : prev));
           }
           setLastUpdatedAt(Date.now());
-          if (msg.missed) {
-            setSnapshotNotice('You were away for a while. Showing the latest match state.');
+          if (
+            typeof msg.missed === 'number' &&
+            typeof msg.shown === 'number' &&
+            msg.missed > msg.shown
+          ) {
+            setLostBallsPopup({ missed: msg.missed, shown: msg.shown });
           }
         } else if (msg.type === 'ball') {
           mergeBalls([msg], { animate: true });
@@ -415,6 +471,12 @@ export default function MatchPage({
     setSimError('');
     try {
       const data = await simulateBallApi(match.id);
+      if (data.scorecard) {
+        setServerScoreboard(data.scorecard);
+        if (typeof data.ball?.seq === 'number') {
+          appliedScoreSeqRef.current = Math.max(appliedScoreSeqRef.current, data.ball.seq);
+        }
+      }
       if (data.ball) {
         mergeBalls([data.ball], { animate: true });
       }
@@ -422,6 +484,43 @@ export default function MatchPage({
       setSimError(err.message || 'Could not simulate next ball.');
     } finally {
       setSimulating(false);
+    }
+  }
+
+  async function handleLoadOlderBalls() {
+    if (!match || loadingOlder) return;
+    const allLoaded = [...olderBalls, ...balls];
+    if (allLoaded.length === 0) return;
+    const oldestSeq = allLoaded[0].seq;
+    if (typeof oldestSeq !== 'number' || oldestSeq <= 1) {
+      setHasMoreOlder(false);
+      return;
+    }
+
+    setLoadingOlder(true);
+    setOlderError('');
+    try {
+      const data = await getOlderMatchBallsApi(match.id, oldestSeq);
+      const fetched = Array.isArray(data?.balls) ? data.balls : [];
+      if (fetched.length === 0) {
+        setHasMoreOlder(false);
+      } else {
+        setOlderBalls((prev) => {
+          const bySeq = new Map(prev.map((b) => [b.seq, b]));
+          const liveSeqs = new Set(balls.map((b) => b.seq));
+          for (const ball of fetched) {
+            if (typeof ball.seq === 'number' && !liveSeqs.has(ball.seq)) {
+              bySeq.set(ball.seq, ball);
+            }
+          }
+          return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+        });
+        setHasMoreOlder(Boolean(data?.hasMore) && fetched[0].seq > 1);
+      }
+    } catch (err) {
+      setOlderError(err.message || 'Could not load older balls.');
+    } finally {
+      setLoadingOlder(false);
     }
   }
 
@@ -434,11 +533,8 @@ export default function MatchPage({
 
   const sc = useMemo(() => {
     if (!match) return null;
-    if (balls.length > 0) {
-      return computeLiveScorecards(balls, match.cycle, match.innings);
-    }
-    return match.scorecard || computeLiveScorecards([], match.cycle, match.innings);
-  }, [balls, match]);
+    return serverScoreboard || match.scorecard || computeLiveScorecards([], match.cycle, match.innings);
+  }, [serverScoreboard, match]);
 
   const currentCycleBalls = useMemo(() => {
     if (!sc) return [];
@@ -503,7 +599,17 @@ export default function MatchPage({
   }, [myPredictions, sc]);
 
   const recentBalls = useMemo(() => currentCycleBalls.slice(-8), [currentCycleBalls]);
-  const feedBalls = useMemo(() => [...balls].reverse().slice(0, 50), [balls]);
+  const feedBalls = useMemo(() => {
+    const bySeq = new Map();
+    for (const ball of olderBalls) {
+      bySeq.set(ball.seq, ball);
+    }
+    for (const ball of balls.slice(-FEED_MAX_BALLS)) {
+      bySeq.set(ball.seq, ball);
+    }
+    return Array.from(bySeq.values())
+      .sort((a, b) => b.seq - a.seq);
+  }, [olderBalls, balls]);
   const latestBall = balls.length > 0 ? balls[balls.length - 1] : null;
 
   const battingTeam = match && sc ? (sc.innings === 1 ? match.teamA : match.teamB) : '';
@@ -635,8 +741,8 @@ export default function MatchPage({
         </div>
       </header>
 
-      {/* Offline / Reconnecting / Snapshot / Boot error banner */}
-      {(isOffline || wsState === 'reconnecting' || snapshotNotice || bootError) && (
+      {/* Offline / Reconnecting / Boot error banner */}
+      {(isOffline || wsState === 'reconnecting' || bootError) && (
         <div className="global-banner-wrap">
           {isOffline && (
             <div className="global-banner banner-warn" role="status" aria-live="polite">
@@ -648,17 +754,20 @@ export default function MatchPage({
               Reconnecting… (attempt {reconnectAttempt}). Missed balls after #{lastSeqRef.current} will catch up automatically.
             </div>
           )}
-          {!isOffline && snapshotNotice && (
-            <div className="global-banner banner-warn" role="status" aria-live="polite">
-              {snapshotNotice}
-            </div>
-          )}
           {bootError && (
             <div className="global-banner banner-error" role="alert">
               {bootError}
             </div>
           )}
         </div>
+      )}
+
+      {lostBallsPopup && (
+        <LostBallsModal
+          missed={lostBallsPopup.missed}
+          shown={lostBallsPopup.shown}
+          onClose={() => setLostBallsPopup(null)}
+        />
       )}
 
       {/* Phone-only sticky mini scoreboard */}
@@ -944,6 +1053,24 @@ export default function MatchPage({
                       );
                     })}
                   </ol>
+                )}
+
+                {feedBalls.length > 0 && hasMoreOlder && !isOffline && (
+                  <div className="feed-load-older">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleLoadOlderBalls}
+                      disabled={loadingOlder}
+                    >
+                      {loadingOlder ? 'Loading…' : 'Load older'}
+                    </button>
+                  </div>
+                )}
+                {olderError && (
+                  <div className="inline-alert alert-error" role="alert" style={{ marginTop: 8 }}>
+                    {olderError}
+                  </div>
                 )}
               </section>
             </>

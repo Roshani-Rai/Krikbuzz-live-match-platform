@@ -40,6 +40,9 @@ pushSubscriptionSchema.index({ userId: 1, endpoint: 1 }, { unique: true });
 // Supports fast subscriber lookup when a wicket falls in a match.
 pushSubscriptionSchema.index({ matchId: 1 });
 
+// Supports fast cleanup of subscriptions inactive for more than 7 days.
+pushSubscriptionSchema.index({ updatedAt: 1 });
+
 export const PushSubscription =
   mongoose.models.PushSubscription ||
   mongoose.model('PushSubscription', pushSubscriptionSchema);

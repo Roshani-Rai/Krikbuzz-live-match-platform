@@ -53,6 +53,9 @@ inningsSummarySchema.index({ matchId: 1, cycle: 1, innings: 1 }, { unique: true 
 // Supports fast lookup of the latest completed summary for an innings.
 inningsSummarySchema.index({ matchId: 1, innings: 1, status: 1, cycle: -1, createdAt: -1 });
 
+// Supports retention cleanup queries on older summaries (latest summary per match is always kept).
+inningsSummarySchema.index({ matchId: 1, createdAt: -1 });
+
 export function toPublicSummary(doc) {
   return {
     matchId: doc.matchId,

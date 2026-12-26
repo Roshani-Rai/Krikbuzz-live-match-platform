@@ -54,6 +54,16 @@ export function getBallRetentionHours() {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 48;
 }
 
+export function getReplayMaxBalls() {
+  const parsed = Number.parseInt((process.env.REPLAY_MAX_BALLS || '50').trim(), 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 50;
+}
+
+export function getNotificationRetentionHours() {
+  const parsed = Number.parseFloat((process.env.NOTIFICATION_RETENTION_HOURS || '48').trim());
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 48;
+}
+
 export function getChatRetentionHours() {
   const parsed = Number.parseFloat((process.env.CHAT_RETENTION_HOURS || '24').trim());
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 24;

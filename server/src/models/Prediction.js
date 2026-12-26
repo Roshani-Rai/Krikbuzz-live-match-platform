@@ -73,6 +73,9 @@ predictionSchema.index(
 // Supports fast scoring lookup when an over finishes.
 predictionSchema.index({ matchId: 1, cycle: 1, innings: 1, over: 1 });
 
+// Supports fast retention cleanup of already-scored predictions older than the window.
+predictionSchema.index({ matchId: 1, scored: 1, createdAt: 1 });
+
 export function toPublicPrediction(pred) {
   return {
     id: pred._id.toString(),

@@ -2,15 +2,23 @@ import mongoose from 'mongoose';
 import { Match } from '../models/Match.js';
 import { Ball } from '../models/Ball.js';
 import { Prediction } from '../models/Prediction.js';
+import { InningsSummary } from '../models/InningsSummary.js';
+import { PushSubscription } from '../models/PushSubscription.js';
 import {
   getBallRetentionHours,
   getChatRetentionHours,
   getDbSizeLimitMb,
+  getNotificationRetentionHours,
+  getReplayMaxBalls,
 } from '../config.js';
 
 export const RETENTION_INTERVAL_MS = 10 * 60 * 1000;
+export const RETENTION_INITIAL_DELAY_MS = 5 * 1000;
 export const RETENTION_BATCH_SIZE = 500;
 export const RETENTION_PAUSE_MS = 25;
+export const MIN_KEEP_BALLS_PER_MATCH = 50;
+export const PUSH_SUB_INACTIVE_DAYS = 7;
+export const PUSH_SUB_INACTIVE_MS = PUSH_SUB_INACTIVE_DAYS * 24 * 60 * 60 * 1000;
 export const MIN_EMERGENCY_RETENTION_HOURS = 6;
 export const WARN_STORAGE_RATIO = 0.7;
 export const CRITICAL_STORAGE_RATIO = 0.9;
@@ -31,16 +39,21 @@ export function resetLastCleanupResult() {
 }
 
 /**
- * Computes storage pressure and effective ball retention window.
+ * Computes storage pressure and effective ball retention window against DB_SIZE_LIMIT_MB.
  * >= 70%: warning level. >= 90%: critical level + auto-shortens retention to min 6 hours.
  */
 export function evaluateStoragePolicy({
+  dataSizeBytes,
   storageSizeBytes = 0,
   dbSizeLimitMb = getDbSizeLimitMb(),
   ballRetentionHours = getBallRetentionHours(),
 } = {}) {
+  const measuredBytes =
+    typeof dataSizeBytes === 'number' && Number.isFinite(dataSizeBytes)
+      ? dataSizeBytes
+      : storageSizeBytes;
   const limitBytes = Math.max(1, dbSizeLimitMb) * 1024 * 1024;
-  const usageRatio = storageSizeBytes / limitBytes;
+  const usageRatio = measuredBytes / limitBytes;
   const usagePercent = Math.round(usageRatio * 10000) / 100;
 
   let warningLevel = 'ok';
@@ -77,10 +90,14 @@ export async function readDatabaseStats({ db = mongoose.connection.db } = {}) {
 }
 
 /**
- * Deletes expired balls (> retention window AND cycle < latest 2 cycles) in small
- * batches ordered along the (matchId, seq) index, with a short pause between batches.
- * Also deletes only already-scored predictions older than the retention window.
- * NEVER touches users, leaderboard totals, innings summaries, or Match counters.
+ * Deletes expired balls (createdAt older than BALL_RETENTION_HOURS, always keeping
+ * the newest 50 balls per match even if older than the window) in batches of 500
+ * with a short pause between batches.
+ * Also cleans up:
+ * - Already-scored predictions older than the retention window
+ * - Innings summaries older than the retention window (always keeping the latest per match)
+ * - Push subscriptions inactive for more than 7 days
+ * NEVER touches users, leaderboard totals, or Match counters/seq.
  */
 export async function runRetentionCleanup({
   now = () => Date.now(),
@@ -88,12 +105,16 @@ export async function runRetentionCleanup({
   dbSizeLimitMb = getDbSizeLimitMb(),
   batchSize = RETENTION_BATCH_SIZE,
   pauseMs = RETENTION_PAUSE_MS,
+  keepNewestBalls = MIN_KEEP_BALLS_PER_MATCH,
+  pushInactiveMs = PUSH_SUB_INACTIVE_MS,
   statsProvider = () => readDatabaseStats(),
   logger = console,
 } = {}) {
+  const perfStart = Date.now();
   const startedAt = new Date(now());
   const dbStats = await statsProvider();
   const policy = evaluateStoragePolicy({
+    dataSizeBytes: dbStats.dataSizeBytes,
     storageSizeBytes: dbStats.storageSizeBytes,
     dbSizeLimitMb,
     ballRetentionHours,
@@ -101,64 +122,97 @@ export async function runRetentionCleanup({
 
   if (policy.warningLevel === 'critical') {
     logger.warn(
-      `[retention] CRITICAL: DB storage at ${policy.usagePercent}% of ${dbSizeLimitMb} MB limit. Shortening ball retention to ${policy.effectiveBallRetentionHours}h.`
+      `[retention] WARNING: DB data size at ${policy.usagePercent}% of ${dbSizeLimitMb} MB limit (critical). Shortening ball retention to ${policy.effectiveBallRetentionHours}h.`
     );
   } else if (policy.warningLevel === 'warning') {
     logger.warn(
-      `[retention] WARNING: DB storage at ${policy.usagePercent}% of ${dbSizeLimitMb} MB limit.`
+      `[retention] WARNING: DB data size at ${policy.usagePercent}% of ${dbSizeLimitMb} MB limit.`
     );
   }
 
   const cutoffDate = new Date(
     startedAt.getTime() - policy.effectiveBallRetentionHours * 3600 * 1000
   );
+  const pushInactiveCutoff = new Date(startedAt.getTime() - pushInactiveMs);
 
-  const matches = await Match.find({}).select('_id cycle').lean();
+  const matches = await Match.find({}).select('_id').lean();
   let deletedBalls = 0;
   let deletedPredictions = 0;
+  let deletedSummaries = 0;
+  let deletedPushSubscriptions = 0;
   let batchesRun = 0;
 
   for (const match of matches) {
-    // Always preserve the current cycle AND the immediately previous cycle.
-    const keepFromCycle = Math.max(1, (match.cycle || 1) - 1);
-    if (keepFromCycle <= 1) {
-      continue;
+    // Always preserve the newest `keepNewestBalls` (default 50) balls of a match,
+    // even if their createdAt is older than the retention window.
+    const newest = await Ball.find({ matchId: match._id })
+      .sort({ seq: -1 })
+      .limit(keepNewestBalls)
+      .select('seq')
+      .lean();
+
+    if (newest.length >= keepNewestBalls) {
+      const protectedFromSeq = newest[newest.length - 1].seq;
+
+      // Delete eligible balls in bounded batches using indexes, pausing between batches
+      // so the database and live feed are never blocked (handles large backlogs safely).
+      while (true) {
+        const candidates = await Ball.find({
+          matchId: match._id,
+          seq: { $lt: protectedFromSeq },
+          createdAt: { $lt: cutoffDate },
+        })
+          .sort({ seq: 1 })
+          .limit(batchSize)
+          .select('_id')
+          .lean();
+
+        if (candidates.length === 0) break;
+
+        const ids = candidates.map((doc) => doc._id);
+        const delResult = await Ball.deleteMany({ _id: { $in: ids } });
+        deletedBalls += delResult.deletedCount || 0;
+        batchesRun += 1;
+
+        if (candidates.length < batchSize) break;
+        await sleep(pauseMs);
+      }
     }
 
-    // Delete eligible balls in bounded batches using the (matchId, seq) index.
-    while (true) {
-      const candidates = await Ball.find({
-        matchId: match._id,
-        seq: { $gte: 1 },
-        cycle: { $lt: keepFromCycle },
-        createdAt: { $lt: cutoffDate },
-      })
-        .sort({ seq: 1 })
-        .limit(batchSize)
-        .select('_id seq')
-        .lean();
-
-      if (candidates.length === 0) break;
-
-      const ids = candidates.map((doc) => doc._id);
-      const delResult = await Ball.deleteMany({ _id: { $in: ids } });
-      deletedBalls += delResult.deletedCount || 0;
-      batchesRun += 1;
-
-      if (candidates.length < batchSize) break;
-      await sleep(pauseMs);
-    }
-
-    // Delete ONLY scored predictions older than the window and older than latest 2 cycles
+    // Delete ONLY already-scored predictions older than the retention window
     // so points already added to LeaderboardScore are never affected.
     const predResult = await Prediction.deleteMany({
       matchId: match._id,
       scored: true,
-      cycle: { $lt: keepFromCycle },
       createdAt: { $lt: cutoffDate },
     });
     deletedPredictions += predResult.deletedCount || 0;
+
+    // Delete innings summaries older than the retention window, always keeping the latest per match.
+    const latestSummary = await InningsSummary.findOne({ matchId: match._id })
+      .sort({ cycle: -1, innings: -1, createdAt: -1 })
+      .select('_id')
+      .lean();
+
+    if (latestSummary) {
+      const sumResult = await InningsSummary.deleteMany({
+        matchId: match._id,
+        _id: { $ne: latestSummary._id },
+        createdAt: { $lt: cutoffDate },
+      });
+      deletedSummaries += sumResult.deletedCount || 0;
+    }
   }
+
+  // Delete push subscriptions inactive for more than 7 days.
+  const subResult = await PushSubscription.deleteMany({
+    updatedAt: { $lt: pushInactiveCutoff },
+  });
+  deletedPushSubscriptions = subResult.deletedCount || 0;
+
+  const durationMs = Math.max(0, Date.now() - perfStart);
+  const totalDeleted =
+    deletedBalls + deletedPredictions + deletedSummaries + deletedPushSubscriptions;
 
   const result = {
     ranAt: startedAt.toISOString(),
@@ -168,30 +222,36 @@ export async function runRetentionCleanup({
     usagePercent: policy.usagePercent,
     deletedBalls,
     deletedPredictions,
+    deletedSummaries,
+    deletedPushSubscriptions,
     batchesRun,
+    durationMs,
   };
 
   lastCleanupResult = result;
   logger.log(
-    `[retention] Cleanup done: deletedBalls=${deletedBalls} deletedPredictions=${deletedPredictions} batches=${batchesRun} retentionHours=${policy.effectiveBallRetentionHours}`
+    `[retention] Cleanup deleted ${totalDeleted} docs (balls=${deletedBalls}, predictions=${deletedPredictions}, summaries=${deletedSummaries}, pushSubs=${deletedPushSubscriptions}) in ${durationMs}ms`
   );
   return result;
 }
 
 /**
- * Starts a periodic retention scheduler running every 10 minutes ONLY on the
- * single leader instance (Redis leader lock, or the sole instance when Redis is absent).
+ * Starts a retention scheduler that runs shortly after startup (initialDelayMs)
+ * and then every 10 minutes ONLY on the single leader instance
+ * (Redis leader lock, or the sole instance in SINGLE_INSTANCE mode).
  */
 export function startRetentionScheduler({
   isLeader = () => true,
+  initialDelayMs = RETENTION_INITIAL_DELAY_MS,
   intervalMs = RETENTION_INTERVAL_MS,
   cleanupFn = runRetentionCleanup,
   logger = console,
 } = {}) {
   let running = false;
+  let stopped = false;
 
   async function tick() {
-    if (running) return;
+    if (stopped || running) return;
     if (!isLeader()) return;
     running = true;
     try {
@@ -200,6 +260,17 @@ export function startRetentionScheduler({
       logger.error('[retention] Scheduled cleanup failed:', err?.message || err);
     } finally {
       running = false;
+    }
+  }
+
+  let initialTimer = null;
+  if (initialDelayMs >= 0 && Number.isFinite(initialDelayMs)) {
+    initialTimer = setTimeout(() => {
+      initialTimer = null;
+      tick();
+    }, initialDelayMs);
+    if (typeof initialTimer.unref === 'function') {
+      initialTimer.unref();
     }
   }
 
@@ -214,6 +285,11 @@ export function startRetentionScheduler({
   return {
     tick,
     stop() {
+      stopped = true;
+      if (initialTimer) {
+        clearTimeout(initialTimer);
+        initialTimer = null;
+      }
       clearInterval(timer);
     },
   };
@@ -222,17 +298,22 @@ export function startRetentionScheduler({
 export async function getAdminStats({
   statsProvider = () => readDatabaseStats(),
 } = {}) {
-  const [ballCount, oldestBall, newestBall, dbStats] = await Promise.all([
-    Ball.countDocuments({}),
-    Ball.findOne({}).sort({ seq: 1 }).select('seq').lean(),
-    Ball.findOne({}).sort({ seq: -1 }).select('seq').lean(),
-    statsProvider(),
-  ]);
+  const [ballCount, oldestBallBySeq, oldestBallByCreatedAt, newestBall, dbStats] =
+    await Promise.all([
+      Ball.countDocuments({}),
+      Ball.findOne({}).sort({ seq: 1 }).select('seq createdAt').lean(),
+      Ball.findOne({}).sort({ createdAt: 1 }).select('createdAt').lean(),
+      Ball.findOne({}).sort({ seq: -1 }).select('seq').lean(),
+      statsProvider(),
+    ]);
 
   const ballRetentionHours = getBallRetentionHours();
   const chatRetentionHours = getChatRetentionHours();
+  const notificationRetentionHours = getNotificationRetentionHours();
+  const replayMaxBalls = getReplayMaxBalls();
   const dbSizeLimitMb = getDbSizeLimitMb();
   const policy = evaluateStoragePolicy({
+    dataSizeBytes: dbStats.dataSizeBytes,
     storageSizeBytes: dbStats.storageSizeBytes,
     dbSizeLimitMb,
     ballRetentionHours,
@@ -240,8 +321,11 @@ export async function getAdminStats({
 
   return {
     ballCount,
-    oldestSeq: oldestBall ? oldestBall.seq : null,
+    oldestSeq: oldestBallBySeq ? oldestBallBySeq.seq : null,
     newestSeq: newestBall ? newestBall.seq : null,
+    oldestBallCreatedAt: oldestBallByCreatedAt?.createdAt
+      ? new Date(oldestBallByCreatedAt.createdAt).toISOString()
+      : null,
     dbStats: {
       dataSizeBytes: dbStats.dataSizeBytes,
       storageSizeBytes: dbStats.storageSizeBytes,
@@ -254,6 +338,8 @@ export async function getAdminStats({
       ballRetentionHours,
       effectiveBallRetentionHours: policy.effectiveBallRetentionHours,
       chatRetentionHours,
+      notificationRetentionHours,
+      replayMaxBalls,
       dbSizeLimitMb,
       warningLevel: policy.warningLevel,
     },

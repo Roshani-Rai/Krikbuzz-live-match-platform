@@ -177,18 +177,8 @@ export async function scoreCompletedOver(matchId, cycle, innings, over) {
   for (const pred of predictions) {
     const { points } = calculatePredictionPoints(pred.bucket, totalRuns);
 
-    await Prediction.updateOne(
-      { _id: pred._id },
-      {
-        $set: {
-          scored: true,
-          actualRuns: totalRuns,
-          actualBucket,
-          pointsAwarded: points,
-        },
-      }
-    );
-
+    // Add points to LeaderboardScore BEFORE marking the prediction scored,
+    // so retention cleanup deleting scored:true predictions can never drop uncounted points.
     await LeaderboardScore.findOneAndUpdate(
       { matchId, userId: pred.userId },
       {
@@ -203,6 +193,18 @@ export async function scoreCompletedOver(matchId, cycle, innings, over) {
         },
       },
       { upsert: true, returnDocument: 'after' }
+    );
+
+    await Prediction.updateOne(
+      { _id: pred._id },
+      {
+        $set: {
+          scored: true,
+          actualRuns: totalRuns,
+          actualBucket,
+          pointsAwarded: points,
+        },
+      }
     );
 
     scoredResults.push({

@@ -262,6 +262,7 @@ export async function sendWicketNotifications(ball, score, { sender } = {}) {
       } else {
         await webpush.sendNotification(pushTarget, payload);
       }
+      await PushSubscription.updateOne({ _id: sub._id }, { $set: { updatedAt: new Date() } });
       sent += 1;
       console.log(`[push] Wicket seq=${ball.seq} user=${sub.userId} host=${host} result=sent`);
     } catch (err) {
@@ -325,6 +326,7 @@ export async function sendTestNotificationForUser({ userId, sender } = {}) {
       } else {
         await webpush.sendNotification(pushTarget, payload);
       }
+      await PushSubscription.updateOne({ _id: sub._id }, { $set: { updatedAt: new Date() } });
       sent += 1;
       console.log(`[push] Test alert user=${userId} host=${host} result=sent`);
     } catch (err) {
