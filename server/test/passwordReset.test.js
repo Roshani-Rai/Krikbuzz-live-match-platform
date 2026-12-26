@@ -8,6 +8,7 @@ import { createApp } from '../src/app.js';
 import { User } from '../src/models/User.js';
 import { PasswordReset } from '../src/models/PasswordReset.js';
 import {
+  BREVO_API_URL,
   resetCustomEmailSender,
   sendPasswordResetEmail,
   setCustomEmailSender,
@@ -32,21 +33,21 @@ describe('Forgot & Reset Password flow', () => {
   let app;
   let prevJwtSecret;
   let prevAppUrl;
-  let prevSmtpHost;
-  let prevMailFrom;
+  let prevBrevoApiKey;
+  let prevEmailFrom;
   let prevNodeEnv;
 
   before(async () => {
     prevJwtSecret = process.env.JWT_SECRET;
     prevAppUrl = process.env.APP_URL;
-    prevSmtpHost = process.env.SMTP_HOST;
-    prevMailFrom = process.env.MAIL_FROM;
+    prevBrevoApiKey = process.env.BREVO_API_KEY;
+    prevEmailFrom = process.env.EMAIL_FROM;
     prevNodeEnv = process.env.NODE_ENV;
 
     process.env.JWT_SECRET = 'test-secret-for-password-reset-tests';
     process.env.APP_URL = 'https://krikbuzz.test';
-    delete process.env.SMTP_HOST;
-    delete process.env.MAIL_FROM;
+    delete process.env.BREVO_API_KEY;
+    delete process.env.EMAIL_FROM;
 
     mongod = await MongoMemoryServer.create();
     await connectDB(mongod.getUri());
@@ -64,10 +65,10 @@ describe('Forgot & Reset Password flow', () => {
     else process.env.JWT_SECRET = prevJwtSecret;
     if (prevAppUrl === undefined) delete process.env.APP_URL;
     else process.env.APP_URL = prevAppUrl;
-    if (prevSmtpHost === undefined) delete process.env.SMTP_HOST;
-    else process.env.SMTP_HOST = prevSmtpHost;
-    if (prevMailFrom === undefined) delete process.env.MAIL_FROM;
-    else process.env.MAIL_FROM = prevMailFrom;
+    if (prevBrevoApiKey === undefined) delete process.env.BREVO_API_KEY;
+    else process.env.BREVO_API_KEY = prevBrevoApiKey;
+    if (prevEmailFrom === undefined) delete process.env.EMAIL_FROM;
+    else process.env.EMAIL_FROM = prevEmailFrom;
     if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = prevNodeEnv;
   });
@@ -321,7 +322,7 @@ describe('Forgot & Reset Password flow', () => {
     assert.ok(resetLimited.headers['retry-after']);
   });
 
-  it('logs reset link to console only outside production when SMTP is not configured', async () => {
+  it('logs reset link to console only outside production when Brevo is not configured', async () => {
     const logs = [];
     const warns = [];
     const origLog = console.log;
@@ -350,6 +351,157 @@ describe('Forgot & Reset Password flow', () => {
       console.log = origLog;
       console.warn = origWarn;
       process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
+  it('sends password reset email via Brevo HTTPS API with api-key header and parsed sender', async () => {
+    const origFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, options });
+      return new Response(JSON.stringify({ messageId: '<test-msg-id@brevo>' }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    try {
+      process.env.BREVO_API_KEY = 'xkeysib-super-secret-test-key';
+      process.env.EMAIL_FROM = 'Krikbuzz Live <noreply@krikbuzz.test>';
+
+      const resetUrl = 'https://krikbuzz.test/reset-password?token=validresettoken123';
+      const result = await sendPasswordResetEmail({ to: 'fan@example.com', resetUrl });
+
+      assert.deepEqual(result, { sent: true, mode: 'brevo' });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, BREVO_API_URL);
+      assert.equal(calls[0].options.method, 'POST');
+      assert.equal(calls[0].options.headers['api-key'], 'xkeysib-super-secret-test-key');
+      assert.equal(calls[0].options.headers['content-type'], 'application/json');
+
+      const body = JSON.parse(calls[0].options.body);
+      assert.deepEqual(body.sender, { name: 'Krikbuzz Live', email: 'noreply@krikbuzz.test' });
+      assert.deepEqual(body.to, [{ email: 'fan@example.com' }]);
+      assert.equal(body.subject, 'Reset your Krikbuzz Live password');
+      assert.ok(body.textContent.includes(resetUrl));
+      assert.ok(body.htmlContent.includes(resetUrl));
+
+      // Also verify plain EMAIL_FROM address format without display name.
+      process.env.EMAIL_FROM = 'alerts@krikbuzz.test';
+      await sendPasswordResetEmail({ to: 'fan2@example.com', resetUrl });
+      const plainBody = JSON.parse(calls[1].options.body);
+      assert.deepEqual(plainBody.sender, { email: 'alerts@krikbuzz.test' });
+    } finally {
+      globalThis.fetch = origFetch;
+      delete process.env.BREVO_API_KEY;
+      delete process.env.EMAIL_FROM;
+    }
+  });
+
+  it('logs Brevo HTTP and network errors without leaking api key, reset link, or token', async () => {
+    const origFetch = globalThis.fetch;
+    const origError = console.error;
+    const errors = [];
+    console.error = (...args) => errors.push(args.join(' '));
+
+    const apiKey = 'xkeysib-do-not-log-this-key';
+    const rawToken = 'secrettokenthatmustnotbelogged';
+    const resetUrl = `https://krikbuzz.test/reset-password?token=${rawToken}`;
+
+    try {
+      process.env.BREVO_API_KEY = apiKey;
+      process.env.EMAIL_FROM = 'noreply@krikbuzz.test';
+
+      // Case 1: Brevo HTTP error echoing api key, reset link, and token
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            code: 'unauthorized',
+            message: `Bad key ${apiKey} for ${resetUrl} token=${rawToken}`,
+          }),
+          { status: 401, headers: { 'content-type': 'application/json' } }
+        );
+
+      await assert.rejects(
+        () => sendPasswordResetEmail({ to: 'fan@example.com', resetUrl }),
+        (err) => {
+          assert.equal(err.status, 401);
+          assert.equal(err.logged, true);
+          assert.equal(err.message.includes(apiKey), false);
+          assert.equal(err.message.includes(resetUrl), false);
+          assert.equal(err.message.includes(rawToken), false);
+          return true;
+        }
+      );
+
+      // Case 2: Network failure echoing api key and reset link
+      globalThis.fetch = async () => {
+        throw new Error(`fetch failed with ${apiKey} and ${resetUrl}`);
+      };
+
+      await assert.rejects(
+        () => sendPasswordResetEmail({ to: 'fan@example.com', resetUrl }),
+        (err) => {
+          assert.equal(err.logged, true);
+          assert.equal(err.message.includes(apiKey), false);
+          assert.equal(err.message.includes(resetUrl), false);
+          assert.equal(err.message.includes(rawToken), false);
+          return true;
+        }
+      );
+
+      assert.equal(errors.length, 2);
+      for (const line of errors) {
+        assert.equal(line.includes(apiKey), false, 'Log must not contain BREVO_API_KEY');
+        assert.equal(line.includes(resetUrl), false, 'Log must not contain resetUrl');
+        assert.equal(line.includes(rawToken), false, 'Log must not contain raw reset token');
+      }
+      assert.ok(errors[0].includes('401'));
+      assert.ok(errors[0].includes('unauthorized'));
+      assert.ok(errors[1].includes('Brevo request failed'));
+    } finally {
+      globalThis.fetch = origFetch;
+      console.error = origError;
+      delete process.env.BREVO_API_KEY;
+      delete process.env.EMAIL_FROM;
+    }
+  });
+
+  it('dispatches forgot-password reset link built from APP_URL through Brevo API', async () => {
+    const origFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, options });
+      return new Response(JSON.stringify({ messageId: '<e2e@brevo>' }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    try {
+      process.env.BREVO_API_KEY = 'xkeysib-e2e-key';
+      process.env.EMAIL_FROM = 'noreply@krikbuzz.test';
+
+      await request(app)
+        .post('/api/auth/signup')
+        .send({ name: 'Brevo Fan', email: 'brevo@example.com', password: 'oldpassword123' })
+        .expect(201);
+
+      await request(app)
+        .post('/api/auth/forgot-password')
+        .send({ email: 'brevo@example.com' })
+        .expect(200);
+      await waitForBackgroundEmail();
+
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, BREVO_API_URL);
+      const body = JSON.parse(calls[0].options.body);
+      assert.ok(body.textContent.includes('https://krikbuzz.test/reset-password?token='));
+      assert.ok(body.htmlContent.includes('https://krikbuzz.test/reset-password?token='));
+    } finally {
+      globalThis.fetch = origFetch;
+      delete process.env.BREVO_API_KEY;
+      delete process.env.EMAIL_FROM;
     }
   });
 });

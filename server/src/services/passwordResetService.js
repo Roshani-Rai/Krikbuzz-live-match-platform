@@ -78,10 +78,20 @@ function makeHttpError(status, message) {
   return err;
 }
 
-function sanitizeLogMessage(message, rawToken) {
-  const text = String(message || 'Unknown email error');
-  if (!rawToken) return text;
-  return text.split(rawToken).join('[redacted]');
+function sanitizeLogMessage(message, rawToken, resetUrl) {
+  let text = String(message || 'Unknown email error');
+  const secrets = [
+    process.env.BREVO_API_KEY,
+    resetUrl,
+    resetUrl ? encodeURIComponent(resetUrl) : '',
+    rawToken,
+    rawToken ? encodeURIComponent(rawToken) : '',
+  ].filter(Boolean);
+
+  for (const secret of secrets) {
+    text = text.split(secret).join('[redacted]');
+  }
+  return text;
 }
 
 /**
@@ -118,9 +128,10 @@ export async function requestPasswordReset({
     Promise.resolve()
       .then(() => emailSender({ to: user.email, resetUrl }))
       .catch((err) => {
+        if (err?.logged) return;
         console.error(
           '[password-reset] Failed to send reset email:',
-          sanitizeLogMessage(err?.message, rawToken)
+          sanitizeLogMessage(err?.message, rawToken, resetUrl)
         );
       });
   });
