@@ -1,8 +1,10 @@
-import { getEmailConfig } from '../config.js';
+import nodemailer from 'nodemailer';
+import { getSmtpConfig } from '../config.js';
 
-export const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
+export const SMTP_TIMEOUT_MS = 10_000;
 
 let customEmailSender = null;
+let transporterFactory = (options) => nodemailer.createTransport(options);
 
 export function setCustomEmailSender(fn) {
   customEmailSender = typeof fn === 'function' ? fn : null;
@@ -12,19 +14,17 @@ export function resetCustomEmailSender() {
   customEmailSender = null;
 }
 
-export function isEmailConfigured(config = getEmailConfig()) {
-  return Boolean(config.apiKey && config.from);
+export function setTransporterFactory(fn) {
+  transporterFactory =
+    typeof fn === 'function' ? fn : (options) => nodemailer.createTransport(options);
 }
 
-function parseSender(rawFrom) {
-  const value = String(rawFrom || '').trim();
-  const match = value.match(/^([^<]+)<([^>]+)>$/);
-  if (match) {
-    const name = match[1].trim().replace(/^["']|["']$/g, '');
-    const email = match[2].trim();
-    return name ? { name, email } : { email };
-  }
-  return { email: value };
+export function resetTransporterFactory() {
+  transporterFactory = (options) => nodemailer.createTransport(options);
+}
+
+export function isSmtpConfigured(config = getSmtpConfig()) {
+  return Boolean(config.host && config.from);
 }
 
 function escapeHtml(value) {
@@ -44,11 +44,14 @@ function extractTokenFromUrl(resetUrl) {
   }
 }
 
-export function sanitizeEmailErrorMessage(message, { apiKey = '', resetUrl = '' } = {}) {
+export function sanitizeEmailErrorMessage(message, { password = '', resetUrl = '' } = {}) {
   let text = String(message || 'Unknown email error');
   const secrets = [];
 
-  if (apiKey) secrets.push(apiKey);
+  if (password) {
+    secrets.push(password);
+    secrets.push(password.trim());
+  }
   if (resetUrl) {
     secrets.push(resetUrl);
     secrets.push(encodeURIComponent(resetUrl));
@@ -68,100 +71,71 @@ export function sanitizeEmailErrorMessage(message, { apiKey = '', resetUrl = '' 
   return text;
 }
 
-async function formatBrevoErrorDetail(response, { apiKey, resetUrl }) {
-  const rawBody = await response.text().catch(() => '');
-  let detail = '';
-
-  if (rawBody) {
-    try {
-      const parsed = JSON.parse(rawBody);
-      const parts = [parsed?.code, parsed?.message].filter(Boolean);
-      detail = parts.length > 0 ? parts.join(': ') : rawBody;
-    } catch {
-      detail = rawBody;
-    }
-  }
-
-  const sanitized = sanitizeEmailErrorMessage(detail || response.statusText || 'Request failed', {
-    apiKey,
-    resetUrl,
-  });
-
-  return sanitized.length > 300 ? `${sanitized.slice(0, 300)}...` : sanitized;
-}
-
 /**
- * Sends a password reset email via Brevo's HTTPS transactional email API.
- * If BREVO_API_KEY or EMAIL_FROM is not configured, logs the reset link only outside production.
+ * Sends a password reset email via SMTP (Brevo relay on port 2525 by default for Render free).
+ * Always sets secure: false, uses EMAIL_FROM as the sender, and enforces 10s timeouts.
+ * If SMTP is not configured, logs the reset link only outside production.
  */
 export async function sendPasswordResetEmail({ to, resetUrl }) {
   if (customEmailSender) {
     return customEmailSender({ to, resetUrl });
   }
 
-  const config = getEmailConfig();
-  if (!isEmailConfigured(config)) {
+  const config = getSmtpConfig();
+  if (!isSmtpConfigured(config)) {
     if (process.env.NODE_ENV !== 'production') {
-      console.log(`[password-reset] Brevo email not configured. Reset link for ${to}: ${resetUrl}`);
+      console.log(`[password-reset] SMTP not configured. Reset link for ${to}: ${resetUrl}`);
     } else {
-      console.warn('[password-reset] Brevo email is not configured; reset email was not sent.');
+      console.warn('[password-reset] SMTP is not configured; reset email was not sent.');
     }
     return { sent: false, mode: 'console' };
   }
 
-  const safeResetHref = escapeHtml(resetUrl);
-  const payload = {
-    sender: parseSender(config.from),
-    to: [{ email: to }],
-    subject: 'Reset your Krikbuzz Live password',
-    textContent: [
-      'We received a request to reset your Krikbuzz Live password.',
-      '',
-      'Reset your password using this link (expires in 15 minutes):',
-      resetUrl,
-      '',
-      'If you did not request this, you can safely ignore this email.',
-    ].join('\n'),
-    htmlContent: [
-      '<p>We received a request to reset your Krikbuzz Live password.</p>',
-      `<p><a href="${safeResetHref}">Reset your password</a> (this link expires in 15 minutes).</p>`,
-      '<p>If you did not request this, you can safely ignore this email.</p>',
-    ].join('\n'),
-  };
+  const transporter = transporterFactory({
+    host: config.host,
+    port: config.port,
+    secure: false,
+    connectionTimeout: SMTP_TIMEOUT_MS,
+    greetingTimeout: SMTP_TIMEOUT_MS,
+    socketTimeout: SMTP_TIMEOUT_MS,
+    auth: config.user ? { user: config.user, pass: config.pass } : undefined,
+  });
 
-  let response;
+  const safeResetHref = escapeHtml(resetUrl);
   try {
-    response = await fetch(BREVO_API_URL, {
-      method: 'POST',
-      headers: {
-        accept: 'application/json',
-        'content-type': 'application/json',
-        'api-key': config.apiKey,
-      },
-      body: JSON.stringify(payload),
+    await transporter.sendMail({
+      from: config.from,
+      to,
+      subject: 'Reset your Krikbuzz Live password',
+      text: [
+        'We received a request to reset your Krikbuzz Live password.',
+        '',
+        'Reset your password using this link (expires in 15 minutes):',
+        resetUrl,
+        '',
+        'If you did not request this, you can safely ignore this email.',
+      ].join('\n'),
+      html: [
+        '<p>We received a request to reset your Krikbuzz Live password.</p>',
+        `<p><a href="${safeResetHref}">Reset your password</a> (this link expires in 15 minutes).</p>`,
+        '<p>If you did not request this, you can safely ignore this email.</p>',
+      ].join('\n'),
     });
   } catch (err) {
-    const safeMessage = sanitizeEmailErrorMessage(err?.message || 'Network error', {
-      apiKey: config.apiKey,
+    const safeMessage = sanitizeEmailErrorMessage(err?.message || 'SMTP error', {
+      password: process.env.SMTP_PASS || config.pass,
       resetUrl,
     });
-    console.error(`[password-reset] Brevo request failed: ${safeMessage}`);
-    const wrapped = new Error(`Brevo request failed: ${safeMessage}`);
+    const codePart = err?.code ? ` [${err.code}]` : '';
+    const statusPart = err?.responseCode ? ` (SMTP ${err.responseCode})` : '';
+    console.error(`[password-reset] SMTP send failed${codePart}${statusPart}: ${safeMessage}`);
+
+    const wrapped = new Error(`SMTP send failed${codePart}${statusPart}: ${safeMessage}`);
+    if (err?.code) wrapped.code = err.code;
+    if (err?.responseCode) wrapped.responseCode = err.responseCode;
     wrapped.logged = true;
     throw wrapped;
   }
 
-  if (!response.ok) {
-    const detail = await formatBrevoErrorDetail(response, {
-      apiKey: config.apiKey,
-      resetUrl,
-    });
-    console.error(`[password-reset] Brevo API error (status ${response.status}): ${detail}`);
-    const err = new Error(`Brevo API error (status ${response.status}): ${detail}`);
-    err.status = response.status;
-    err.logged = true;
-    throw err;
-  }
-
-  return { sent: true, mode: 'brevo' };
+  return { sent: true, mode: 'smtp' };
 }

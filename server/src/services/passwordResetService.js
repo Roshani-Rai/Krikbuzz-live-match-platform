@@ -80,8 +80,10 @@ function makeHttpError(status, message) {
 
 function sanitizeLogMessage(message, rawToken, resetUrl) {
   let text = String(message || 'Unknown email error');
+  const smtpPass = process.env.SMTP_PASS || '';
   const secrets = [
-    process.env.BREVO_API_KEY,
+    smtpPass,
+    smtpPass.trim(),
     resetUrl,
     resetUrl ? encodeURIComponent(resetUrl) : '',
     rawToken,

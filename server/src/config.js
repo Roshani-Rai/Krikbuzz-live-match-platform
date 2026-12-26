@@ -87,9 +87,13 @@ export function getAppUrl() {
   return `http://localhost:${getPort()}`;
 }
 
-export function getEmailConfig() {
+export function getSmtpConfig() {
+  const parsedPort = Number.parseInt((process.env.SMTP_PORT || '2525').trim(), 10);
   return {
-    apiKey: (process.env.BREVO_API_KEY || '').trim(),
+    host: (process.env.SMTP_HOST || '').trim(),
+    port: Number.isNaN(parsedPort) || parsedPort <= 0 ? 2525 : parsedPort,
+    user: (process.env.SMTP_USER || '').trim(),
+    pass: (process.env.SMTP_PASS || '').trim(),
     from: (process.env.EMAIL_FROM || '').trim(),
   };
 }

@@ -155,7 +155,7 @@ Never commit your real `.env`. Copy `.env.example` and fill in your own values.
 | `REDIS_URL` | Redis connection, only used when `SINGLE_INSTANCE=false` |
 | `RENDER_EXTERNAL_URL` | Set automatically by Render, used by the built-in keep-alive ping |
 | `GOOGLE_CLIENT_ID` | Google sign-in |
-| `BREVO_API_KEY`, `EMAIL_FROM` | Brevo HTTPS API email settings for password reset |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM` | Brevo SMTP settings for password reset (use port `2525` on Render free) |
 | `APP_URL` | Public address used in reset links |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web Push for wicket alerts |
 | `BALL_RETENTION_HOURS`, `AUTO_REPLAY_MAX_BALLS`, `REPLAY_MAX_BALLS`, `NOTIFICATION_RETENTION_HOURS`, `CHAT_RETENTION_HOURS`, `DB_SIZE_LIMIT_MB` | Retention window (default `168`h / 7 days), auto-replay tier (`600`), snapshot size (`50`), TTLs, and storage limit (`512` MB) |
