@@ -128,10 +128,12 @@ export default function MatchPage({
   const [lastUpdatedAt, setLastUpdatedAt] = useState(() => Date.now());
   const [lostBallsPopup, setLostBallsPopup] = useState(null);
   const [missedLoadState, setMissedLoadState] = useState(null);
+  const [resetToast, setResetToast] = useState('');
 
   const lastSeqRef = useRef(0);
   const appliedScoreSeqRef = useRef(0);
   const missedAbortRef = useRef(null);
+  const resetToastTimerRef = useRef(null);
   const wsControllerRef = useRef(null);
   const userMenuRef = useRef(null);
   const onSessionExpiredRef = useRef(onSessionExpired);
@@ -391,7 +393,8 @@ export default function MatchPage({
       },
       onMessage: (msg) => {
         if (msg.type === 'snapshot') {
-          const fromSeq = lastSeqRef.current;
+          const isReset = Boolean(msg.reset);
+          const fromSeq = isReset ? 0 : lastSeqRef.current;
           const snapshotBalls = Array.isArray(msg.balls)
             ? msg.balls.slice(-FEED_MAX_BALLS)
             : [];
@@ -413,7 +416,15 @@ export default function MatchPage({
             setMatch((prev) => (prev ? { ...prev, scorecard: msg.scoreboard } : prev));
           }
           setLastUpdatedAt(Date.now());
-          if (
+          if (isReset) {
+            setLostBallsPopup(null);
+            setResetToast('Match restarted');
+            if (resetToastTimerRef.current) clearTimeout(resetToastTimerRef.current);
+            resetToastTimerRef.current = setTimeout(() => {
+              resetToastTimerRef.current = null;
+              setResetToast('');
+            }, 4000);
+          } else if (
             typeof msg.missed === 'number' &&
             typeof msg.shown === 'number' &&
             msg.missed > msg.shown
@@ -473,6 +484,10 @@ export default function MatchPage({
 
     return () => {
       missedAbortRef.current?.abort();
+      if (resetToastTimerRef.current) {
+        clearTimeout(resetToastTimerRef.current);
+        resetToastTimerRef.current = null;
+      }
       controller.stop();
       if (wsControllerRef.current === controller) {
         wsControllerRef.current = null;
@@ -893,6 +908,12 @@ export default function MatchPage({
               {bootError}
             </div>
           )}
+        </div>
+      )}
+
+      {resetToast && (
+        <div className="reset-toast" role="status" aria-live="polite">
+          {resetToast}
         </div>
       )}
 

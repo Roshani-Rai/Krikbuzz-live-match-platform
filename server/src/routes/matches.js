@@ -188,6 +188,20 @@ router.get('/:id/balls', async (req, res, next) => {
       since = Number.parseInt(raw, 10);
     }
 
+    const latestSeq = Number(match.lastSeq) || 0;
+    if (since > latestSeq) {
+      // Client remembers a seq higher than the restarted database: return newest balls with reset:true.
+      const resetDocs = await Ball.find({ matchId })
+        .sort({ seq: -1 })
+        .limit(maxBalls)
+        .lean();
+      const balls = await toPublicBallsWithCommentary(resetDocs.reverse());
+      return res.status(200).json({
+        balls,
+        reset: true,
+      });
+    }
+
     // Fetch newest (maxBalls + 1) after since using the (matchId, seq) index
     // so large gaps never load thousands of balls into memory.
     const docs = await Ball.find({

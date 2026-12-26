@@ -212,9 +212,44 @@ export function attachWebSocketHub(
 
       const latestSeq = Number(matchDoc?.lastSeq) || 0;
       const isFirstLoad = !since || since <= 0;
+      const isClientAheadReset = !isFirstLoad && since > latestSeq;
       const missed = Math.max(0, latestSeq - since);
 
-      if (isFirstLoad) {
+      if (isClientAheadReset) {
+        // Database was reset (client's `since` > match's latestSeq): send reset snapshot
+        // and reset client's lastSentSeq down to latestSeq so new live balls flow immediately.
+        const { scoreboard, balls, oldestAvailableSeq } = await loadSnapshotData(
+          matchId,
+          maxSnapshotBalls,
+          matchDoc
+        );
+        if (ws.readyState !== WebSocket.OPEN) {
+          removeClient(client);
+          return;
+        }
+
+        let resetCursor = latestSeq;
+        for (const ball of balls) {
+          sentSeqs.add(ball.seq);
+          if (ball.seq > resetCursor) {
+            resetCursor = ball.seq;
+          }
+        }
+        client.lastSentSeq = resetCursor;
+
+        sendJson(
+          ws,
+          JSON.stringify({
+            type: 'snapshot',
+            reset: true,
+            scoreboard,
+            balls,
+            missed: 0,
+            shown: balls.length,
+            oldestAvailableSeq,
+          })
+        );
+      } else if (isFirstLoad) {
         // First load (no since or since=0): send the newest REPLAY_MAX_BALLS balls in ascending order. No popup.
         const latestDocs = await loadLatestBalls(matchId, maxSnapshotBalls);
         if (ws.readyState !== WebSocket.OPEN) {

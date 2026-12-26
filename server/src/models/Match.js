@@ -53,6 +53,11 @@ const matchSchema = new mongoose.Schema(
       default: 1,
       required: true,
     },
+    runningTotals: {
+      runs: { type: Number, default: 0 },
+      wickets: { type: Number, default: 0 },
+      legalBalls: { type: Number, default: 0 },
+    },
   },
   {
     timestamps: true,

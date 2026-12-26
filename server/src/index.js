@@ -24,7 +24,11 @@ import { InningsSummary } from './models/InningsSummary.js';
 import { PushSubscription } from './models/PushSubscription.js';
 import { WicketPushLog } from './models/WicketPushLog.js';
 import { PasswordReset } from './models/PasswordReset.js';
-import { ensureDemoMatch, startDemoSimulator } from './services/simulator.js';
+import {
+  ensureDemoMatch,
+  setSimulatorMode,
+  startDemoSimulator,
+} from './services/simulator.js';
 import { attachWebSocketHub } from './ws/hub.js';
 import {
   createLeaderElector,
@@ -47,26 +51,31 @@ const __dirname = path.dirname(__filename);
 // Load .env from the repository root so npm start works from root or /server.
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
+async function syncAllIndexes() {
+  await Promise.all([
+    User.syncIndexes(),
+    Match.syncIndexes(),
+    Ball.syncIndexes(),
+    Commentary.syncIndexes(),
+    Prediction.syncIndexes(),
+    OverResult.syncIndexes(),
+    LeaderboardScore.syncIndexes(),
+    ChatMessage.syncIndexes(),
+    InningsSummary.syncIndexes(),
+    PushSubscription.syncIndexes(),
+    WicketPushLog.syncIndexes(),
+    PasswordReset.syncIndexes(),
+  ]);
+}
+
 async function start() {
   try {
     getJwtSecret();
     await connectDB(getMongoUri());
-    await Promise.all([
-      User.syncIndexes(),
-      Match.syncIndexes(),
-      Ball.syncIndexes(),
-      Commentary.syncIndexes(),
-      Prediction.syncIndexes(),
-      OverResult.syncIndexes(),
-      LeaderboardScore.syncIndexes(),
-      ChatMessage.syncIndexes(),
-      InningsSummary.syncIndexes(),
-      PushSubscription.syncIndexes(),
-      WicketPushLog.syncIndexes(),
-      PasswordReset.syncIndexes(),
-    ]);
-    await ensureDemoMatch();
-    console.log('Database indexes synced and demo match ready.');
+    await syncAllIndexes();
+    console.log('Indexes ready');
+    const demoMatch = await ensureDemoMatch();
+    console.log(`Demo match ready (seq counter at ${demoMatch.lastSeq || 0})`);
   } catch (err) {
     console.error(`Startup failed: ${err.message}`);
     process.exit(1);
@@ -78,6 +87,7 @@ async function start() {
     singleInstance: isSingleInstance(),
     redisUrl: getRedisUrl(),
   });
+  setSimulatorMode(runtimeMode.mode);
   if (runtimeMode.warning) {
     console.warn(`[${instanceId}] ${runtimeMode.warning}`);
   }
@@ -128,6 +138,7 @@ async function start() {
       if (isLeader) {
         if (!simulator) {
           simulator = startDemoSimulator({ intervalMs: 2500 });
+          console.log('Simulator started');
         }
       } else if (simulator) {
         simulator.stop();
@@ -152,7 +163,10 @@ async function start() {
     });
   });
 
-  async function shutdown() {
+  let shuttingDown = false;
+  async function shutdown(exitCode = 0) {
+    if (shuttingDown) return;
+    shuttingDown = true;
     if (retentionScheduler) {
       retentionScheduler.stop();
       retentionScheduler = null;
@@ -166,12 +180,19 @@ async function start() {
     await bus.close();
     server.close(async () => {
       await disconnectDB();
-      process.exit(0);
+      process.exit(exitCode);
     });
   }
 
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  process.on('unhandledRejection', (reason) => {
+    console.error('[process] Unhandled rejection (continuing):', reason?.message || reason);
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('[process] Uncaught exception (shutting down):', err?.message || err);
+    shutdown(1);
+  });
+  process.on('SIGINT', () => shutdown(0));
+  process.on('SIGTERM', () => shutdown(0));
 }
 
 start();

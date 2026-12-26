@@ -40,6 +40,41 @@ const TOTAL_WEIGHT = OUTCOMES.reduce((sum, item) => sum + item.weight, 0);
 // Per-match queue so overlapping ticks/manual simulate calls transition overs, innings, and cycles cleanly.
 const matchQueues = new Map();
 
+// Live runtime status exposed safely by GET /api/debug/simulator (no secrets).
+const simulatorStatus = {
+  mode: 'standby',
+  running: false,
+  lastSeq: 0,
+  lastBallAt: null,
+  lastError: null,
+};
+
+export function setSimulatorMode(mode) {
+  simulatorStatus.mode = mode || 'standby';
+}
+
+export function resetSimulatorStatus() {
+  simulatorStatus.mode = 'standby';
+  simulatorStatus.running = false;
+  simulatorStatus.lastSeq = 0;
+  simulatorStatus.lastBallAt = null;
+  simulatorStatus.lastError = null;
+}
+
+export function getSimulatorStatus() {
+  const secondsSinceLastBall =
+    simulatorStatus.lastBallAt === null
+      ? null
+      : Math.max(0, Math.round((Date.now() - simulatorStatus.lastBallAt) / 100) / 10);
+  return {
+    mode: simulatorStatus.mode,
+    running: simulatorStatus.running,
+    lastSeq: simulatorStatus.lastSeq,
+    secondsSinceLastBall,
+    lastError: simulatorStatus.lastError,
+  };
+}
+
 function enqueueForMatch(matchId, fn) {
   const prev = matchQueues.get(matchId) || Promise.resolve();
   const next = prev.then(fn, fn);
@@ -66,8 +101,13 @@ export function pickOutcome(rng = Math.random) {
   return { ...OUTCOMES[0] };
 }
 
+/**
+ * Ensures the `demo` match exists with defaults, seq counter 0, running totals 0, and cycle 1.
+ * If balls already exist for `demo`, raises the counter to the highest existing seq.
+ * NEVER resets or lowers an existing counter.
+ */
 export async function ensureDemoMatch() {
-  const match = await Match.findOneAndUpdate(
+  let match = await Match.findOneAndUpdate(
     { _id: DEMO_MATCH_ID },
     {
       $setOnInsert: {
@@ -80,20 +120,47 @@ export async function ensureDemoMatch() {
         lastSeq: 0,
         cycle: 1,
         innings: 1,
+        runningTotals: { runs: 0, wickets: 0, legalBalls: 0 },
       },
     },
     { upsert: true, returnDocument: 'after' }
   );
+
+  // If balls already exist (e.g. match doc was deleted while balls remained), advance lastSeq only upward.
+  const highestBall = await Ball.findOne({ matchId: DEMO_MATCH_ID })
+    .sort({ seq: -1 })
+    .select('seq')
+    .lean();
+
+  if (highestBall && highestBall.seq > (match.lastSeq || 0)) {
+    const bumped = await Match.findOneAndUpdate(
+      { _id: DEMO_MATCH_ID, lastSeq: { $lt: highestBall.seq } },
+      { $set: { lastSeq: highestBall.seq } },
+      { returnDocument: 'after' }
+    );
+    if (bumped) {
+      match = bumped;
+    } else {
+      match = (await Match.findById(DEMO_MATCH_ID)) || match;
+    }
+  }
+
+  simulatorStatus.lastSeq = Math.max(simulatorStatus.lastSeq, Number(match.lastSeq) || 0);
   return match;
 }
 
 export function simulateNextBall(matchId, { rng = Math.random, forcedOutcome } = {}) {
   return enqueueForMatch(matchId, async () => {
-    const match = await Match.findById(matchId);
+    let match = await Match.findById(matchId);
     if (!match) {
-      const err = new Error(`Match not found: ${matchId}`);
-      err.status = 404;
-      throw err;
+      if (matchId === DEMO_MATCH_ID) {
+        // Self-heal if the demo match document was deleted while running.
+        match = await ensureDemoMatch();
+      } else {
+        const err = new Error(`Match not found: ${matchId}`);
+        err.status = 404;
+        throw err;
+      }
     }
 
     const maxLegalBalls = match.oversPerInnings * 6;
@@ -141,7 +208,7 @@ export function simulateNextBall(matchId, { rng = Math.random, forcedOutcome } =
 
     const outcome = forcedOutcome || pickOutcome(rng);
 
-    const { ball, match: updatedMatch } = await recordBall(matchId, {
+    const ballPayload = {
       cycle,
       innings,
       over,
@@ -152,7 +219,27 @@ export function simulateNextBall(matchId, { rng = Math.random, forcedOutcome } =
       wicket: outcome.wicket,
       batter,
       bowler,
-    });
+    };
+
+    let recorded;
+    try {
+      recorded = await recordBall(matchId, ballPayload);
+    } catch (err) {
+      if (matchId === DEMO_MATCH_ID && err && err.status === 404) {
+        // Demo match disappeared mid-tick; recreate it and retry once.
+        await ensureDemoMatch();
+        recorded = await recordBall(matchId, ballPayload);
+      } else {
+        throw err;
+      }
+    }
+    const { ball, match: updatedMatch } = recorded;
+
+    if (matchId === DEMO_MATCH_ID) {
+      simulatorStatus.lastSeq = ball.seq;
+      simulatorStatus.lastBallAt = Date.now();
+      simulatorStatus.lastError = null;
+    }
 
     // When the 6th legal ball finishes an over, score predictions atomically (once only).
     if (ball.isLegal && ball.ballInOver === 6) {
@@ -215,7 +302,8 @@ export function startDemoSimulator({
     try {
       await tickFn();
     } catch (err) {
-      console.error('Demo simulator tick failed:', err?.message || err);
+      simulatorStatus.lastError = String(err?.message || err);
+      console.error('Demo simulator tick failed:', simulatorStatus.lastError);
     } finally {
       running = false;
     }
@@ -245,6 +333,7 @@ export function startDemoSimulator({
     }
   }
 
+  simulatorStatus.running = true;
   scheduleNext();
 
   return {
@@ -258,6 +347,7 @@ export function startDemoSimulator({
     },
     stop() {
       stopped = true;
+      simulatorStatus.running = false;
       if (timer !== null) {
         clearTimer(timer);
         timer = null;

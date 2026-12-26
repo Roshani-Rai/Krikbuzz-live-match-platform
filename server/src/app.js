@@ -8,6 +8,7 @@ import matchRoutes from './routes/matches.js';
 import pushRoutes from './routes/push.js';
 import { getGoogleClientId } from './config.js';
 import { getAdminStats } from './services/retentionService.js';
+import { getSimulatorStatus } from './services/simulator.js';
 import { requireAuth, requireAdmin } from './middleware/auth.js';
 import { compressionMiddleware } from './middleware/compression.js';
 
@@ -36,6 +37,10 @@ export function createApp({ serveStatic = true, clientDistPath = DEFAULT_CLIENT_
 
   app.get('/api/config', (_req, res) => {
     res.status(200).json({ googleClientId: getGoogleClientId() });
+  });
+
+  app.get('/api/debug/simulator', (_req, res) => {
+    res.status(200).json(getSimulatorStatus());
   });
 
   app.use('/api/auth', authRoutes);

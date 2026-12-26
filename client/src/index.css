@@ -2956,6 +2956,23 @@ body {
   }
 }
 
+.reset-toast {
+  position: fixed;
+  bottom: calc(var(--bottombar-h) + 16px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 130;
+  padding: 10px 18px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 /* Lost Balls Snapshot Modal */
 .modal-backdrop {
   position: fixed;
