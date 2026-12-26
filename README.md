@@ -123,21 +123,6 @@ This starts ports 3001 and 3002. Open one browser tab on each, and both receive 
 3. **LLM rate limits.** Fix: queue, cache commentary, and use templates when the limit is reached.
 4. **Chat volume.** Fix: sharded rooms and a stream such as Redis Streams or Kafka.
 
-## Load test and results
-
-```
-npm run load-test:1000 -- <URL> <number-of-clients>
-```
-
-It opens many WebSocket clients, waits for 20 balls, and reports connections, balls per client, missing or out-of-order `seq`, and latency (median and 95th percentile).
-
-| Target | Clients | Missing balls | Median latency | 95th percentile |
-|---|---|---|---|---|
-| Live link | 50 | `<fill in>` | `<fill in>` | `<fill in>` |
-| Live link | 1000 | `<fill in>` | `<fill in>` | `<fill in>` |
-
-Replace the placeholders with the numbers you measured. Results are written to `docs/load-test.md`. Free hosting and a home connection limit the test, so these numbers are a floor and not the app's limit.
-
 ## Getting started
 
 **Requirements:** Node.js 20 or newer, a MongoDB Atlas database, a Groq API key. Redis is optional.
@@ -249,5 +234,5 @@ AI coding tools wrote much of the first version of the code, and I reviewed, tes
 /scripts     Load tests and utilities
 /docs        Replay notes, AI grounding, load test results
 PROBLEM.md   The hackathon requirements
-AGENTS.md    Rules used while building with AI tools
+
 ```
