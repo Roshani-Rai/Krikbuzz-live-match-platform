@@ -120,7 +120,7 @@ export async function scoreCompletedOver(matchId, cycle, innings, over) {
   const legalBalls = overBalls.filter((b) =>
     typeof b.isLegal === 'boolean'
       ? b.isLegal
-      : b.extraType !== 'wide' && b.extraType !== 'no-ball'
+      : b.extraType !== 'wide' && b.extraType !== 'no-ball' && b.extraType !== 'w' && b.extraType !== 'nb'
   ).length;
 
   if (legalBalls < 6) {

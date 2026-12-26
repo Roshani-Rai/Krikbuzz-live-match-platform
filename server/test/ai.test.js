@@ -9,6 +9,7 @@ import { createApp } from '../src/app.js';
 import { User } from '../src/models/User.js';
 import { Match } from '../src/models/Match.js';
 import { Ball } from '../src/models/Ball.js';
+import { Commentary } from '../src/models/Commentary.js';
 import { attachWebSocketHub } from '../src/ws/hub.js';
 import { ensureDemoMatch, simulateNextBall } from '../src/services/simulator.js';
 import {
@@ -32,7 +33,12 @@ before(async () => {
 
   mongod = await MongoMemoryServer.create();
   await connectDB(mongod.getUri());
-  await Promise.all([User.syncIndexes(), Match.syncIndexes(), Ball.syncIndexes()]);
+  await Promise.all([
+    User.syncIndexes(),
+    Match.syncIndexes(),
+    Ball.syncIndexes(),
+    Commentary.syncIndexes(),
+  ]);
 
   app = createApp({ serveStatic: false });
 });
@@ -47,7 +53,12 @@ after(async () => {
 beforeEach(async () => {
   resetCommentaryState();
   resetCustomIntentClassifier();
-  await Promise.all([User.deleteMany({}), Match.deleteMany({}), Ball.deleteMany({})]);
+  await Promise.all([
+    User.deleteMany({}),
+    Match.deleteMany({}),
+    Ball.deleteMany({}),
+    Commentary.deleteMany({}),
+  ]);
   await ensureDemoMatch();
 });
 
@@ -132,7 +143,11 @@ describe('Background commentary', () => {
       assert.equal(commEvent.text, buildTemplateCommentary(ball));
 
       const saved = await Ball.findOne({ matchId: 'demo', seq: ball.seq }).lean();
-      assert.equal(saved.commentary, buildTemplateCommentary(ball));
+      assert.equal(saved.commentary, undefined, 'commentary text must not be duplicated inline on Ball');
+      assert.ok(saved.commentaryKey, 'expected short commentaryKey reference on Ball');
+      const commentaryDoc = await Commentary.findById(saved.commentaryKey).lean();
+      assert.ok(commentaryDoc, 'expected referenced Commentary document');
+      assert.equal(commentaryDoc.text, buildTemplateCommentary(ball));
     } finally {
       ws.terminate();
       await wsHub.close();

@@ -161,7 +161,7 @@ async function answerTopScorer(match) {
       $match: {
         matchId: scope.matchId,
         cycle: scope.cycle,
-        extraType: 'none',
+        extraType: { $in: ['n', 'none'] },
       },
     },
     {
@@ -318,7 +318,7 @@ async function answerBestBowler(match) {
         wickets: { $sum: { $cond: ['$wicket', 1, 0] } },
         runsConceded: {
           $sum: {
-            $cond: [{ $eq: ['$extraType', 'bye'] }, 0, '$runs'],
+            $cond: [{ $in: ['$extraType', ['b', 'bye']] }, 0, '$runs'],
           },
         },
         legalBalls: { $sum: { $cond: ['$isLegal', 1, 0] } },

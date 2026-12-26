@@ -1,16 +1,24 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import jwt from 'jsonwebtoken';
-import { getJwtSecret, getReplayMaxBalls } from '../config.js';
+import { getAutoReplayMaxBalls, getJwtSecret, getReplayMaxBalls } from '../config.js';
 import { User, toPublicUser } from '../models/User.js';
 import { Match } from '../models/Match.js';
-import { Ball, toPublicBall } from '../models/Ball.js';
+import { Ball } from '../models/Ball.js';
 import { computeMatchScorecards } from '../scorecard.js';
 import { ballEvents } from '../services/ballService.js';
 import { predictionEvents } from '../services/predictionService.js';
 import { chatEvents } from '../services/chatService.js';
-import { commentaryEvents } from '../services/commentaryService.js';
+import { commentaryEvents, toPublicBallsWithCommentary } from '../services/commentaryService.js';
 import { summaryEvents } from '../services/summaryService.js';
 import { createRedisBus } from '../services/redisBus.js';
+
+export const REPLAY_CHUNK_SIZE = 200;
+export const REPLAY_CHUNK_PAUSE_MS = 10;
+
+function sleep(ms) {
+  if (!ms || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export function formatBallMessage(ball) {
   return {
@@ -65,10 +73,15 @@ export function attachWebSocketHub(
     pingIntervalMs = 15000,
     heartbeatIntervalMs = 5000,
     replayMaxBalls,
+    autoReplayMaxBalls,
+    replayChunkSize = REPLAY_CHUNK_SIZE,
+    replayChunkPauseMs = REPLAY_CHUNK_PAUSE_MS,
     bus = createRedisBus({ redisUrl: '' }),
     eventSources = { ballEvents, predictionEvents, chatEvents, commentaryEvents, summaryEvents },
     loadMatch = (matchId) =>
       Match.findById(matchId).select('_id lastSeq cycle innings').lean(),
+    loadOldestBall = (matchId) =>
+      Ball.findOne({ matchId }).sort({ seq: 1 }).select('seq').lean(),
     loadMissedBalls = (matchId, since) =>
       Ball.find({ matchId, seq: { $gt: since } })
         .sort({ seq: 1 })
@@ -83,19 +96,26 @@ export function attachWebSocketHub(
     loadSnapshotData = async (matchId, limit, matchDoc) => {
       const resolvedMatch =
         matchDoc || (await Match.findById(matchId).select('_id lastSeq cycle innings').lean());
-      const [latestDesc, cycleBalls] = await Promise.all([
+      const [latestDesc, cycleBalls, oldestBall] = await Promise.all([
         Ball.find({ matchId }).sort({ seq: -1 }).limit(limit).lean(),
         resolvedMatch?.cycle
           ? Ball.find({ matchId, cycle: resolvedMatch.cycle }).sort({ seq: 1 }).lean()
           : Promise.resolve([]),
+        loadOldestBall(matchId),
       ]);
-      const balls = latestDesc.reverse().map(toPublicBall);
+      const balls = await toPublicBallsWithCommentary(latestDesc.reverse());
       const cycle = resolvedMatch?.cycle || (balls.at(-1)?.cycle ?? 1);
       const innings = resolvedMatch?.innings || (balls.at(-1)?.innings ?? 1);
       const scoreboardSource =
         cycleBalls.length > 0 ? cycleBalls : balls.filter((b) => b.cycle === cycle);
       const scoreboard = computeMatchScorecards(scoreboardSource, cycle, innings);
-      return { scoreboard, balls };
+      const oldestAvailableSeq =
+        oldestBall && typeof oldestBall.seq === 'number'
+          ? oldestBall.seq
+          : balls.length > 0
+          ? balls[0].seq
+          : Number(resolvedMatch?.lastSeq) || 0;
+      return { scoreboard, balls, oldestAvailableSeq };
     },
   } = {}
 ) {
@@ -174,10 +194,14 @@ export function attachWebSocketHub(
 
     try {
       const sentSeqs = new Set();
-      const maxReplayBalls =
+      const maxSnapshotBalls =
         typeof replayMaxBalls === 'number' && replayMaxBalls > 0
           ? replayMaxBalls
           : getReplayMaxBalls();
+      const maxAutoReplayBalls =
+        typeof autoReplayMaxBalls === 'number' && autoReplayMaxBalls > 0
+          ? autoReplayMaxBalls
+          : getAutoReplayMaxBalls();
 
       // Read latestSeq directly from the match counter (no count query).
       const matchDoc = await loadMatch(matchId);
@@ -192,14 +216,19 @@ export function attachWebSocketHub(
 
       if (isFirstLoad) {
         // First load (no since or since=0): send the newest REPLAY_MAX_BALLS balls in ascending order. No popup.
-        const latestDocs = await loadLatestBalls(matchId, maxReplayBalls);
+        const latestDocs = await loadLatestBalls(matchId, maxSnapshotBalls);
         if (ws.readyState !== WebSocket.OPEN) {
           removeClient(client);
           return;
         }
 
-        for (const doc of latestDocs) {
-          const publicBall = toPublicBall(doc);
+        const publicBalls = await toPublicBallsWithCommentary(latestDocs);
+        if (ws.readyState !== WebSocket.OPEN) {
+          removeClient(client);
+          return;
+        }
+
+        for (const publicBall of publicBalls) {
           if (publicBall.seq > client.lastSentSeq && !sentSeqs.has(publicBall.seq)) {
             sentSeqs.add(publicBall.seq);
             client.lastSentSeq = publicBall.seq;
@@ -209,9 +238,14 @@ export function attachWebSocketHub(
         if (latestSeq > client.lastSentSeq) {
           client.lastSentSeq = latestSeq;
         }
-      } else if (missed > maxReplayBalls) {
-        // Big gap: send ONE snapshot with server scoreboard + newest REPLAY_MAX_BALLS balls, then live balls.
-        const { scoreboard, balls } = await loadSnapshotData(matchId, maxReplayBalls, matchDoc);
+      } else if (missed > maxAutoReplayBalls) {
+        // Tier 2 (missed > AUTO_REPLAY_MAX_BALLS): send ONE snapshot with server scoreboard,
+        // newest REPLAY_MAX_BALLS balls, and oldestAvailableSeq, then continue with live balls.
+        const { scoreboard, balls, oldestAvailableSeq } = await loadSnapshotData(
+          matchId,
+          maxSnapshotBalls,
+          matchDoc
+        );
         if (ws.readyState !== WebSocket.OPEN) {
           removeClient(client);
           return;
@@ -235,22 +269,39 @@ export function attachWebSocketHub(
             balls,
             missed,
             shown: balls.length,
+            oldestAvailableSeq,
           })
         );
       } else {
-        // Step (2): Normal gap-free replay — read all missed balls with seq > since in order.
+        // Tier 1 (missed <= AUTO_REPLAY_MAX_BALLS): exact in-order replay in chunks of 200
+        // with a short pause between chunks so CPU stays low, then flush buffered live balls.
         const missedDocs = await loadMissedBalls(matchId, since);
         if (ws.readyState !== WebSocket.OPEN) {
           removeClient(client);
           return;
         }
 
-        for (const doc of missedDocs) {
-          const publicBall = toPublicBall(doc);
-          if (publicBall.seq > client.lastSentSeq && !sentSeqs.has(publicBall.seq)) {
-            sentSeqs.add(publicBall.seq);
-            client.lastSentSeq = publicBall.seq;
-            sendJson(ws, JSON.stringify(formatBallMessage(publicBall)));
+        const chunkSize = Math.max(1, replayChunkSize);
+        for (let i = 0; i < missedDocs.length; i += chunkSize) {
+          if (ws.readyState !== WebSocket.OPEN) {
+            removeClient(client);
+            return;
+          }
+          const slice = missedDocs.slice(i, i + chunkSize);
+          const publicSlice = await toPublicBallsWithCommentary(slice);
+          if (ws.readyState !== WebSocket.OPEN) {
+            removeClient(client);
+            return;
+          }
+          for (const publicBall of publicSlice) {
+            if (publicBall.seq > client.lastSentSeq && !sentSeqs.has(publicBall.seq)) {
+              sentSeqs.add(publicBall.seq);
+              client.lastSentSeq = publicBall.seq;
+              sendJson(ws, JSON.stringify(formatBallMessage(publicBall)));
+            }
+          }
+          if (i + chunkSize < missedDocs.length) {
+            await sleep(replayChunkPauseMs);
           }
         }
       }

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import mongoose from 'mongoose';
 import { Match } from '../models/Match.js';
-import { Ball } from '../models/Ball.js';
+import { Ball, decodeExtraType } from '../models/Ball.js';
 import { InningsSummary, toPublicSummary } from '../models/InningsSummary.js';
 import { computeScorecard, formatOvers, isLegalDelivery } from '../scorecard.js';
 
@@ -42,7 +42,8 @@ export function computeInningsFacts(balls = [], { teamName = 'Batting team' } = 
     overRuns.set(ball.over, (overRuns.get(ball.over) || 0) + runs);
 
     // Batter stats count deliveries off the bat (extraType === 'none')
-    if (ball.extraType === 'none') {
+    const extraType = decodeExtraType(ball.extraType);
+    if (extraType === 'none') {
       const prev = batterStats.get(ball.batter) || { name: ball.batter, runs: 0, balls: 0 };
       prev.runs += runs;
       prev.balls += 1;
@@ -60,7 +61,7 @@ export function computeInningsFacts(balls = [], { teamName = 'Batting team' } = 
       legalBalls: 0,
     };
     if (ball.wicket) bPrev.wickets += 1;
-    if (ball.extraType !== 'bye') bPrev.runsConceded += runs;
+    if (extraType !== 'bye') bPrev.runsConceded += runs;
     if (legal) bPrev.legalBalls += 1;
     bowlerStats.set(ball.bowler, bPrev);
   }

@@ -50,8 +50,13 @@ export function getPort() {
 }
 
 export function getBallRetentionHours() {
-  const parsed = Number.parseFloat((process.env.BALL_RETENTION_HOURS || '48').trim());
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 48;
+  const parsed = Number.parseFloat((process.env.BALL_RETENTION_HOURS || '168').trim());
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 168;
+}
+
+export function getAutoReplayMaxBalls() {
+  const parsed = Number.parseInt((process.env.AUTO_REPLAY_MAX_BALLS || '600').trim(), 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 600;
 }
 
 export function getReplayMaxBalls() {

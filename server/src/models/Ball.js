@@ -1,5 +1,35 @@
 import mongoose from 'mongoose';
 
+const EXTRA_ENCODE = {
+  none: 'n',
+  wide: 'w',
+  'no-ball': 'nb',
+  bye: 'b',
+  n: 'n',
+  w: 'w',
+  nb: 'nb',
+  b: 'b',
+};
+
+const EXTRA_DECODE = {
+  n: 'none',
+  w: 'wide',
+  nb: 'no-ball',
+  b: 'bye',
+  none: 'none',
+  wide: 'wide',
+  'no-ball': 'no-ball',
+  bye: 'bye',
+};
+
+export function encodeExtraType(value) {
+  return EXTRA_ENCODE[value] || 'n';
+}
+
+export function decodeExtraType(value) {
+  return EXTRA_DECODE[value] || 'none';
+}
+
 const ballSchema = new mongoose.Schema(
   {
     matchId: {
@@ -37,10 +67,12 @@ const ballSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    // Compact enum codes in MongoDB ('n','w','nb','b'); decoded to full contract strings in toPublicBall().
     extraType: {
       type: String,
-      enum: ['none', 'wide', 'no-ball', 'bye'],
-      default: 'none',
+      enum: ['n', 'w', 'nb', 'b'],
+      default: 'n',
+      set: encodeExtraType,
       required: true,
     },
     isLegal: {
@@ -62,7 +94,8 @@ const ballSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
-    commentary: {
+    // Short key referencing the deduplicated Commentary collection (replaces inline commentary text).
+    commentaryKey: {
       type: String,
       default: null,
     },
@@ -77,19 +110,25 @@ const ballSchema = new mongoose.Schema(
   }
 );
 
-// Guarantees duplicate seq numbers within a match are impossible at the database level.
+// Keep ONLY the two needed indexes to minimize free-tier storage and write overhead:
+// 1. Unique (matchId, seq) for gap-free replay and duplicate prevention.
 ballSchema.index({ matchId: 1, seq: 1 }, { unique: true });
 
-// Supports fast per-cycle / per-innings scorecard lookups.
-ballSchema.index({ matchId: 1, cycle: 1, innings: 1, seq: 1 });
-
-// Supports fast retention queries filtering by matchId + cycle.
-ballSchema.index({ matchId: 1, cycle: 1 });
-
-// Supports fast time-based retention cleanup without scanning the collection.
+// 2. createdAt for fast time-based retention cleanup without collection scans.
 ballSchema.index({ createdAt: 1 });
 
-export function toPublicBall(ball) {
+export function toPublicBall(ball, commentaryLookup = null) {
+  let commentary = null;
+  if (ball.commentary) {
+    // Backwards-compatible read for legacy documents that stored inline commentary text.
+    commentary = ball.commentary;
+  } else if (ball.commentaryKey && commentaryLookup) {
+    commentary =
+      typeof commentaryLookup.get === 'function'
+        ? commentaryLookup.get(ball.commentaryKey) || null
+        : commentaryLookup[ball.commentaryKey] || null;
+  }
+
   return {
     matchId: ball.matchId,
     seq: ball.seq,
@@ -98,12 +137,12 @@ export function toPublicBall(ball) {
     over: ball.over,
     ballInOver: ball.ballInOver,
     runs: ball.runs,
-    extraType: ball.extraType,
+    extraType: decodeExtraType(ball.extraType),
     isLegal: ball.isLegal,
     wicket: ball.wicket,
     batter: ball.batter,
     bowler: ball.bowler,
-    commentary: ball.commentary || null,
+    commentary,
     createdAt: ball.createdAt,
   };
 }

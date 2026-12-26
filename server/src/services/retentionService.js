@@ -5,6 +5,7 @@ import { Prediction } from '../models/Prediction.js';
 import { InningsSummary } from '../models/InningsSummary.js';
 import { PushSubscription } from '../models/PushSubscription.js';
 import {
+  getAutoReplayMaxBalls,
   getBallRetentionHours,
   getChatRetentionHours,
   getDbSizeLimitMb,
@@ -19,11 +20,13 @@ export const RETENTION_PAUSE_MS = 25;
 export const MIN_KEEP_BALLS_PER_MATCH = 50;
 export const PUSH_SUB_INACTIVE_DAYS = 7;
 export const PUSH_SUB_INACTIVE_MS = PUSH_SUB_INACTIVE_DAYS * 24 * 60 * 60 * 1000;
-export const MIN_EMERGENCY_RETENTION_HOURS = 6;
+export const MIN_EMERGENCY_RETENTION_HOURS = 24;
 export const WARN_STORAGE_RATIO = 0.7;
-export const CRITICAL_STORAGE_RATIO = 0.9;
+export const CRITICAL_STORAGE_RATIO = 0.85;
+export const SIMULATOR_BALLS_PER_HOUR = Math.round(3600 / 2.5); // 1,440 balls/hour at ~2.5s interval
 
 let lastCleanupResult = null;
+let loggedWarningLevel = 'ok';
 
 function sleep(ms) {
   if (!ms || ms <= 0) return Promise.resolve();
@@ -36,11 +39,12 @@ export function getLastCleanupResult() {
 
 export function resetLastCleanupResult() {
   lastCleanupResult = null;
+  loggedWarningLevel = 'ok';
 }
 
 /**
  * Computes storage pressure and effective ball retention window against DB_SIZE_LIMIT_MB.
- * >= 70%: warning level. >= 90%: critical level + auto-shortens retention to min 6 hours.
+ * >= 70%: warning level. >= 85%: critical level + auto-shortens retention down to min 24 hours.
  */
 export function evaluateStoragePolicy({
   dataSizeBytes,
@@ -120,14 +124,18 @@ export async function runRetentionCleanup({
     ballRetentionHours,
   });
 
-  if (policy.warningLevel === 'critical') {
+  if (policy.warningLevel === 'critical' && loggedWarningLevel !== 'critical') {
+    loggedWarningLevel = 'critical';
     logger.warn(
-      `[retention] WARNING: DB data size at ${policy.usagePercent}% of ${dbSizeLimitMb} MB limit (critical). Shortening ball retention to ${policy.effectiveBallRetentionHours}h.`
+      `[retention] CRITICAL: DB data size at ${policy.usagePercent}% of ${dbSizeLimitMb} MB limit (>=85%). Reducing ball retention to ${policy.effectiveBallRetentionHours}h.`
     );
-  } else if (policy.warningLevel === 'warning') {
+  } else if (policy.warningLevel === 'warning' && loggedWarningLevel === 'ok') {
+    loggedWarningLevel = 'warning';
     logger.warn(
-      `[retention] WARNING: DB data size at ${policy.usagePercent}% of ${dbSizeLimitMb} MB limit.`
+      `[retention] WARNING: DB data size at ${policy.usagePercent}% of ${dbSizeLimitMb} MB limit (>70%).`
     );
+  } else if (policy.warningLevel === 'ok') {
+    loggedWarningLevel = 'ok';
   }
 
   const cutoffDate = new Date(
@@ -295,22 +303,47 @@ export function startRetentionScheduler({
   };
 }
 
+export async function readBallCollectionStats() {
+  try {
+    const db = mongoose.connection.db;
+    if (!db || typeof db.command !== 'function') {
+      return { avgBallDocSizeBytes: 0, ballCollectionBytes: 0 };
+    }
+    const stats = await db.command({ collStats: Ball.collection.name });
+    return {
+      avgBallDocSizeBytes: Math.round(Number(stats.avgObjSize) || 0),
+      ballCollectionBytes: Number(stats.size) || 0,
+    };
+  } catch {
+    return { avgBallDocSizeBytes: 0, ballCollectionBytes: 0 };
+  }
+}
+
 export async function getAdminStats({
   statsProvider = () => readDatabaseStats(),
+  ballStatsProvider = () => readBallCollectionStats(),
 } = {}) {
-  const [ballCount, oldestBallBySeq, oldestBallByCreatedAt, newestBall, dbStats] =
-    await Promise.all([
-      Ball.countDocuments({}),
-      Ball.findOne({}).sort({ seq: 1 }).select('seq createdAt').lean(),
-      Ball.findOne({}).sort({ createdAt: 1 }).select('createdAt').lean(),
-      Ball.findOne({}).sort({ seq: -1 }).select('seq').lean(),
-      statsProvider(),
-    ]);
+  const [
+    ballCount,
+    oldestBallBySeq,
+    oldestBallByCreatedAt,
+    newestBall,
+    dbStats,
+    ballCollStats,
+  ] = await Promise.all([
+    Ball.countDocuments({}),
+    Ball.findOne({}).sort({ seq: 1 }).select('seq createdAt').lean(),
+    Ball.findOne({}).sort({ createdAt: 1 }).select('createdAt').lean(),
+    Ball.findOne({}).sort({ seq: -1 }).select('seq').lean(),
+    statsProvider(),
+    ballStatsProvider(),
+  ]);
 
   const ballRetentionHours = getBallRetentionHours();
   const chatRetentionHours = getChatRetentionHours();
   const notificationRetentionHours = getNotificationRetentionHours();
   const replayMaxBalls = getReplayMaxBalls();
+  const autoReplayMaxBalls = getAutoReplayMaxBalls();
   const dbSizeLimitMb = getDbSizeLimitMb();
   const policy = evaluateStoragePolicy({
     dataSizeBytes: dbStats.dataSizeBytes,
@@ -319,8 +352,19 @@ export async function getAdminStats({
     ballRetentionHours,
   });
 
+  const avgBallDocSizeBytes = ballCollStats.avgBallDocSizeBytes;
+  const projectedBallCount = Math.round(
+    policy.effectiveBallRetentionHours * SIMULATOR_BALLS_PER_HOUR
+  );
+  const projectedSizeBytes = avgBallDocSizeBytes * projectedBallCount;
+
   return {
     ballCount,
+    avgBallDocSizeBytes,
+    projectedSizeBytes,
+    projectedSizeMb: Math.round((projectedSizeBytes / (1024 * 1024)) * 100) / 100,
+    projectedBallCount,
+    freeLimitPercent: policy.usagePercent,
     oldestSeq: oldestBallBySeq ? oldestBallBySeq.seq : null,
     newestSeq: newestBall ? newestBall.seq : null,
     oldestBallCreatedAt: oldestBallByCreatedAt?.createdAt
@@ -340,6 +384,7 @@ export async function getAdminStats({
       chatRetentionHours,
       notificationRetentionHours,
       replayMaxBalls,
+      autoReplayMaxBalls,
       dbSizeLimitMb,
       warningLevel: policy.warningLevel,
     },

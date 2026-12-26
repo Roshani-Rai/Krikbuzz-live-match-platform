@@ -9,6 +9,7 @@ import pushRoutes from './routes/push.js';
 import { getGoogleClientId } from './config.js';
 import { getAdminStats } from './services/retentionService.js';
 import { requireAuth, requireAdmin } from './middleware/auth.js';
+import { compressionMiddleware } from './middleware/compression.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,6 +19,7 @@ export function createApp({ serveStatic = true, clientDistPath = DEFAULT_CLIENT_
   const app = express();
 
   app.use(cors());
+  app.use(compressionMiddleware());
   app.use(express.json());
 
   // Catch invalid JSON bodies cleanly with HTTP 400.

@@ -14,6 +14,7 @@ import {
 } from './config.js';
 import { Match } from './models/Match.js';
 import { Ball } from './models/Ball.js';
+import { Commentary } from './models/Commentary.js';
 import { User } from './models/User.js';
 import { Prediction } from './models/Prediction.js';
 import { OverResult } from './models/OverResult.js';
@@ -54,6 +55,7 @@ async function start() {
       User.syncIndexes(),
       Match.syncIndexes(),
       Ball.syncIndexes(),
+      Commentary.syncIndexes(),
       Prediction.syncIndexes(),
       OverResult.syncIndexes(),
       LeaderboardScore.syncIndexes(),

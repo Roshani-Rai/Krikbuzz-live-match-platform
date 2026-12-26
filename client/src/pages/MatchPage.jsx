@@ -3,6 +3,7 @@ import {
   getChatMessagesApi,
   getInningsSummaryApi,
   getLeaderboardApi,
+  getMatchBallsAfterApi,
   getMatchesApi,
   getMyPredictionsApi,
   getOlderMatchBallsApi,
@@ -39,6 +40,8 @@ import {
 } from '../components/Icons.jsx';
 
 const FEED_MAX_BALLS = 50;
+const FEED_MAX_RENDERED_BALLS = 200;
+const MISSED_PAGE_LIMIT = 200;
 
 const MOBILE_TABS = [
   { id: 'live', label: 'Live', Icon: IconLive },
@@ -124,9 +127,11 @@ export default function MatchPage({
   const [lastSavedAt, setLastSavedAt] = useState(() => loadScorecardSnapshot()?.updatedAt || null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState(() => Date.now());
   const [lostBallsPopup, setLostBallsPopup] = useState(null);
+  const [missedLoadState, setMissedLoadState] = useState(null);
 
   const lastSeqRef = useRef(0);
   const appliedScoreSeqRef = useRef(0);
+  const missedAbortRef = useRef(null);
   const wsControllerRef = useRef(null);
   const userMenuRef = useRef(null);
   const onSessionExpiredRef = useRef(onSessionExpired);
@@ -386,10 +391,11 @@ export default function MatchPage({
       },
       onMessage: (msg) => {
         if (msg.type === 'snapshot') {
+          const fromSeq = lastSeqRef.current;
           const snapshotBalls = Array.isArray(msg.balls)
             ? msg.balls.slice(-FEED_MAX_BALLS)
             : [];
-          let maxSeq = lastSeqRef.current;
+          let maxSeq = fromSeq;
           for (const b of snapshotBalls) {
             if (typeof b.seq === 'number' && b.seq > maxSeq) {
               maxSeq = b.seq;
@@ -400,6 +406,7 @@ export default function MatchPage({
           setBalls(snapshotBalls);
           setOlderBalls([]);
           setOlderError('');
+          setMissedLoadState(null);
           setHasMoreOlder(snapshotBalls.length > 0 && snapshotBalls[0].seq > 1);
           if (msg.scoreboard) {
             setServerScoreboard(msg.scoreboard);
@@ -411,7 +418,14 @@ export default function MatchPage({
             typeof msg.shown === 'number' &&
             msg.missed > msg.shown
           ) {
-            setLostBallsPopup({ missed: msg.missed, shown: msg.shown });
+            setLostBallsPopup({
+              missed: msg.missed,
+              shown: msg.shown,
+              fromSeq,
+              targetSeq: maxSeq,
+              oldestAvailableSeq:
+                typeof msg.oldestAvailableSeq === 'number' ? msg.oldestAvailableSeq : null,
+            });
           }
         } else if (msg.type === 'ball') {
           mergeBalls([msg], { animate: true });
@@ -458,6 +472,7 @@ export default function MatchPage({
     }
 
     return () => {
+      missedAbortRef.current?.abort();
       controller.stop();
       if (wsControllerRef.current === controller) {
         wsControllerRef.current = null;
@@ -487,6 +502,121 @@ export default function MatchPage({
     }
   }
 
+  function handleCancelMissedLoad() {
+    missedAbortRef.current?.abort();
+    missedAbortRef.current = null;
+    setMissedLoadState((prev) => (prev ? { ...prev, active: false, cancelled: true } : null));
+  }
+
+  async function handleLoadMissedBalls() {
+    const popup = lostBallsPopup;
+    if (!match || !popup) return;
+    setLostBallsPopup(null);
+    missedAbortRef.current?.abort();
+
+    const controller = new AbortController();
+    missedAbortRef.current = controller;
+
+    let cursor = popup.fromSeq;
+    const total = popup.missed;
+    const targetSeq = popup.targetSeq;
+    let loaded = 0;
+    let unavailableCount =
+      typeof popup.oldestAvailableSeq === 'number' && popup.oldestAvailableSeq > popup.fromSeq + 1
+        ? popup.oldestAvailableSeq - (popup.fromSeq + 1)
+        : 0;
+
+    setMissedLoadState({
+      active: true,
+      loaded: 0,
+      total,
+      unavailableCount,
+      error: '',
+      cancelled: false,
+    });
+
+    try {
+      while (!controller.signal.aborted) {
+        const data = await getMatchBallsAfterApi(match.id, cursor, MISSED_PAGE_LIMIT, {
+          signal: controller.signal,
+        });
+        const page = Array.isArray(data?.balls) ? data.balls : [];
+
+        if (
+          loaded === 0 &&
+          typeof data?.oldestAvailableSeq === 'number' &&
+          data.oldestAvailableSeq > popup.fromSeq + 1
+        ) {
+          unavailableCount = data.oldestAvailableSeq - (popup.fromSeq + 1);
+        }
+
+        if (page.length === 0) {
+          break;
+        }
+
+        // Only count balls up through the snapshot target seq so progress matches missed count.
+        const pageInWindow = targetSeq
+          ? page.filter((b) => typeof b.seq === 'number' && b.seq <= targetSeq)
+          : page;
+        loaded += pageInWindow.length;
+
+        setOlderBalls((prev) => {
+          const bySeq = new Map(prev.map((b) => [b.seq, b]));
+          for (const ball of pageInWindow) {
+            bySeq.set(ball.seq, ball);
+          }
+          const sorted = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+          // Keep at most FEED_MAX_RENDERED_BALLS (200) total rendered; trim oldest.
+          if (sorted.length > FEED_MAX_RENDERED_BALLS) {
+            setHasMoreOlder(true);
+            return sorted.slice(-FEED_MAX_RENDERED_BALLS);
+          }
+          return sorted;
+        });
+
+        setMissedLoadState({
+          active: true,
+          loaded: Math.min(loaded, total),
+          total,
+          unavailableCount,
+          error: '',
+          cancelled: false,
+        });
+
+        const nextAfter = typeof data.nextAfter === 'number' ? data.nextAfter : page[page.length - 1].seq;
+        if (!data.hasMore || nextAfter <= cursor || (targetSeq && nextAfter >= targetSeq)) {
+          break;
+        }
+        cursor = nextAfter;
+      }
+
+      if (!controller.signal.aborted) {
+        setMissedLoadState({
+          active: false,
+          loaded: Math.min(loaded, total),
+          total,
+          unavailableCount,
+          error: '',
+          cancelled: false,
+        });
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      setMissedLoadState({
+        active: false,
+        loaded: Math.min(loaded, total),
+        total,
+        unavailableCount,
+        error: err.message || 'Could not load missed balls.',
+        cancelled: false,
+      });
+    } finally {
+      if (missedAbortRef.current === controller) {
+        missedAbortRef.current = null;
+      }
+    }
+  }
+
   async function handleLoadOlderBalls() {
     if (!match || loadingOlder) return;
     const allLoaded = [...olderBalls, ...balls];
@@ -513,7 +643,9 @@ export default function MatchPage({
               bySeq.set(ball.seq, ball);
             }
           }
-          return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+          const sorted = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+          const maxOlder = Math.max(0, FEED_MAX_RENDERED_BALLS - balls.slice(-FEED_MAX_BALLS).length);
+          return sorted.length > maxOlder ? sorted.slice(-maxOlder) : sorted;
         });
         setHasMoreOlder(Boolean(data?.hasMore) && fetched[0].seq > 1);
       }
@@ -607,8 +739,10 @@ export default function MatchPage({
     for (const ball of balls.slice(-FEED_MAX_BALLS)) {
       bySeq.set(ball.seq, ball);
     }
+    // Render at most the newest 200 balls at once (trim oldest to keep DOM fast on phones).
     return Array.from(bySeq.values())
-      .sort((a, b) => b.seq - a.seq);
+      .sort((a, b) => b.seq - a.seq)
+      .slice(0, FEED_MAX_RENDERED_BALLS);
   }, [olderBalls, balls]);
   const latestBall = balls.length > 0 ? balls[balls.length - 1] : null;
 
@@ -765,8 +899,10 @@ export default function MatchPage({
       {lostBallsPopup && (
         <LostBallsModal
           missed={lostBallsPopup.missed}
-          shown={lostBallsPopup.shown}
-          onClose={() => setLostBallsPopup(null)}
+          oldestAvailableSeq={lostBallsPopup.oldestAvailableSeq}
+          fromSeq={lostBallsPopup.fromSeq}
+          onLoadMissed={handleLoadMissedBalls}
+          onSkip={() => setLostBallsPopup(null)}
         />
       )}
 
@@ -1009,6 +1145,43 @@ export default function MatchPage({
                       : `${feedBalls.length} balls`}
                   </span>
                 </div>
+
+                {missedLoadState && (
+                  <div className="missed-progress-bar" role="status" aria-live="polite">
+                    <div className="missed-progress-text">
+                      <span>
+                        {missedLoadState.cancelled
+                          ? `Cancelled — loaded ${missedLoadState.loaded} of ${missedLoadState.total}`
+                          : `Loaded ${missedLoadState.loaded} of ${missedLoadState.total}`}
+                      </span>
+                      {missedLoadState.unavailableCount > 0 && (
+                        <span className="missed-unavailable-note">
+                          {missedLoadState.unavailableCount} balls are older than we keep
+                        </span>
+                      )}
+                      {missedLoadState.error && (
+                        <span className="missed-unavailable-note">{missedLoadState.error}</span>
+                      )}
+                    </div>
+                    {missedLoadState.active ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={handleCancelMissedLoad}
+                      >
+                        Cancel
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() => setMissedLoadState(null)}
+                      >
+                        Dismiss
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {feedBalls.length === 0 ? (
                   <div className="empty-state">

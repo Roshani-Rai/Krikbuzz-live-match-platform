@@ -55,9 +55,11 @@ Flow for one ball: the simulator creates it, the server gets the next `seq` atom
 4. It then flushes the buffered live balls, skipping any `seq` already sent.
 5. Result: no ball is missed, duplicated or out of order. The client also reconnects automatically (backoff, on the browser "online" event and when the tab becomes visible), detects silent drops with a server heartbeat every 5 seconds, and shows Live, Reconnecting or Offline.
 
-If a client reconnects after missing more than `REPLAY_MAX_BALLS` balls (default `50`), the server sends a single `snapshot` message (`scoreboard`, newest `REPLAY_MAX_BALLS` `balls`, `missed`, `shown`) instead of streaming thousands of old balls, and the app shows a dismissible popup ("You were away for a while and missed {missed} balls..."). On a first load (no `since` or `since=0`), the server sends the newest `REPLAY_MAX_BALLS` balls with no popup.
+**Tiered replay (free-tier friendly):**
 
-**Why replay is capped:** a fan returning after hours or days could otherwise ask the server to read and stream tens of thousands of historical balls at once, spiking memory and free-tier database load and delaying live updates. Capping replay keeps reconnects fast and bounded while the scoreboard always comes from the server's totals.
+- **Tier 1 (`missed <= AUTO_REPLAY_MAX_BALLS`, default `600`):** automatic exact replay in chunks of `200` with a short pause between chunks, no popup, followed by buffered live balls.
+- **Tier 2 (`missed > AUTO_REPLAY_MAX_BALLS`):** sends one `snapshot` (`scoreboard`, newest `REPLAY_MAX_BALLS` `balls`, `missed`, `shown`, `oldestAvailableSeq`) and continues live. The popup lets the fan click **Load missed balls** (fetches pages of `200` via `GET /api/matches/:id/balls?after=<seq>&limit=200` with progress, Cancel, and gzip compression) or **Skip**. If retention already removed older balls, the app reports how many are unavailable.
+- **Why tiered replay exists:** small outages catch up silently and fast, while returning after hours or days never floods the free server, database, or phone browser with thousands of balls at once. On first load (no `since` or `since=0`), the server sends the newest `REPLAY_MAX_BALLS` balls with no popup.
 
 ## How the AI is kept honest
 
@@ -78,13 +80,14 @@ If a client reconnects after missing more than `REPLAY_MAX_BALLS` balls (default
 
 The simulator creates tens of thousands of balls a day, so the database cleans up after itself:
 
-- A cleanup job runs shortly after the server starts listening and then every 10 minutes (on one instance only; directly in `SINGLE_INSTANCE` mode). It keeps only balls with `createdAt` within `BALL_RETENTION_HOURS` (default `48`), deleting older balls (and their commentary) in batches of 500 with a short pause between batches. The newest 50 balls of every match are always kept even if they are older than the window.
+- A cleanup job runs shortly after the server starts listening and then every 10 minutes (on one instance only; directly in `SINGLE_INSTANCE` mode). It keeps only balls with `createdAt` within `BALL_RETENTION_HOURS` (default `168` = 7 days), deleting older balls in batches of 500 with a short pause between batches. The newest 50 balls of every match are always kept even if they are older than the window.
+- **Compact storage:** commentary is stored in a deduplicated `Commentary` collection keyed by a short hash of the ball details (`commentaryKey` on `Ball`, cached in memory; legacy inline `commentary` is still readable). `Ball` stores short `extraType` codes (`n`/`w`/`nb`/`b`, decoded to API strings) and keeps only two indexes: `(matchId, seq)` unique and `createdAt`.
 - It never deletes users, leaderboard totals, or match counters (`lastSeq` is atomic on the match document, so deleting balls never reuses a `seq` number).
 - Chat messages expire automatically via TTL index (`CHAT_RETENTION_HOURS`, default `24`). Sent wicket notification dedupe records (`WicketPushLog`) expire automatically via TTL index (`NOTIFICATION_RETENTION_HOURS`, default `48`). Password-reset tokens expire automatically via TTL index on `expiresAt`.
 - Scored predictions older than the window are deleted only after points are already saved in the user's leaderboard total. Innings summaries older than the window are deleted while always keeping the latest summary per match.
 - Push subscriptions are kept so alerts work even when the tab is closed; a subscription is deleted only on HTTP `404`/`410` or after more than 7 days of inactivity.
-- The feed in the browser keeps at most the newest 50 balls on screen and offers a "Load older" button for balls still in the database.
-- Admins can check ball count, oldest ball `createdAt`, storage and data size, and the last cleanup result with `GET /api/admin/stats`. A warning is logged when database data size passes 70% of `DB_SIZE_LIMIT_MB` (default `512`).
+- The feed in the browser keeps at most the newest 200 balls rendered at once and offers a "Load older" button for balls still in the database. History paging (`GET /api/matches/:id/balls`) uses gzip/deflate compression, a max page limit of `200`, and a per-user rate limit of `30` requests/minute (`HTTP 429`).
+- Admins can check ball count, average ball document size, projected size at the current retention, oldest ball `createdAt`, storage and data size, free-limit percentage, and the last cleanup result with `GET /api/admin/stats`. One warning is logged above `70%` of `DB_SIZE_LIMIT_MB` (default `512`); at `85%`, retention automatically reduces down to a minimum of `24` hours and logs once.
 
 ## Run modes: one instance or two
 
@@ -170,7 +173,7 @@ Never commit your real `.env`. Copy `.env.example` and fill in your own values.
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Email for password reset |
 | `APP_URL` | Public address used in reset links |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web Push for wicket alerts |
-| `BALL_RETENTION_HOURS`, `REPLAY_MAX_BALLS`, `NOTIFICATION_RETENTION_HOURS`, `CHAT_RETENTION_HOURS`, `DB_SIZE_LIMIT_MB` | Retention windows, capped replay size (default `50`), and storage warning limit (default `512` MB) |
+| `BALL_RETENTION_HOURS`, `AUTO_REPLAY_MAX_BALLS`, `REPLAY_MAX_BALLS`, `NOTIFICATION_RETENTION_HOURS`, `CHAT_RETENTION_HOURS`, `DB_SIZE_LIMIT_MB` | Retention window (default `168`h / 7 days), auto-replay tier (`600`), snapshot size (`50`), TTLs, and storage limit (`512` MB) |
 
 ## API (required contract)
 

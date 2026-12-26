@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
+import crypto from 'node:crypto';
 import mongoose from 'mongoose';
-import { Ball } from '../models/Ball.js';
+import { Ball, decodeExtraType, toPublicBall } from '../models/Ball.js';
+import { Commentary } from '../models/Commentary.js';
 
 const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODEL = 'llama-3.1-8b-instant';
@@ -34,12 +36,17 @@ export function getCommentaryCacheKey(ball) {
     ball.over,
     ball.ballInOver,
     ball.runs,
-    ball.extraType,
+    decodeExtraType(ball.extraType),
     ball.isLegal ? 1 : 0,
     ball.wicket ? 1 : 0,
     ball.batter,
     ball.bowler,
   ].join('|');
+}
+
+export function getCommentaryKey(ball) {
+  const raw = getCommentaryCacheKey(ball);
+  return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
 }
 
 export function buildTemplateCommentary(ball) {
@@ -101,7 +108,7 @@ export async function generateCommentaryLine(
     rateMax = COMMENTARY_RATE_MAX,
   } = {}
 ) {
-  const cacheKey = getCommentaryCacheKey(ball);
+  const cacheKey = getCommentaryKey(ball);
   if (commentaryCache.has(cacheKey)) {
     return { text: commentaryCache.get(cacheKey), source: 'cache' };
   }
@@ -144,7 +151,7 @@ export async function generateCommentaryLine(
     bowler: ball.bowler,
     batter: ball.batter,
     runs: ball.runs,
-    extraType: ball.extraType,
+    extraType: decodeExtraType(ball.extraType),
     isLegal: ball.isLegal,
     wicket: ball.wicket,
   };
@@ -198,13 +205,20 @@ export async function generateCommentaryLine(
 }
 
 export async function generateAndPersistCommentary(ball, options = {}) {
+  const key = getCommentaryKey(ball);
   const { text } = await generateCommentaryLine(ball, options);
+  storeInCache(key, text);
 
   try {
     if (mongoose.connection.readyState === 1) {
+      await Commentary.updateOne(
+        { _id: key },
+        { $setOnInsert: { text } },
+        { upsert: true }
+      );
       await Ball.updateOne(
         { matchId: ball.matchId, seq: ball.seq },
-        { $set: { commentary: text } }
+        { $set: { commentaryKey: key } }
       );
     }
   } catch {
@@ -218,6 +232,38 @@ export async function generateAndPersistCommentary(ball, options = {}) {
   });
 
   return text;
+}
+
+/**
+ * Resolves public ball objects with commentary loaded from:
+ * 1. Legacy inline `ball.commentary` if present (safe migration path)
+ * 2. In-memory cache keyed by `ball.commentaryKey`
+ * 3. Single batched lookup against the deduplicated `Commentary` collection
+ */
+export async function toPublicBallsWithCommentary(balls = []) {
+  if (!Array.isArray(balls) || balls.length === 0) return [];
+
+  const missingKeys = new Set();
+  for (const ball of balls) {
+    if (!ball.commentary && ball.commentaryKey && !commentaryCache.has(ball.commentaryKey)) {
+      missingKeys.add(ball.commentaryKey);
+    }
+  }
+
+  if (missingKeys.size > 0 && mongoose.connection.readyState === 1) {
+    try {
+      const docs = await Commentary.find({ _id: { $in: Array.from(missingKeys) } }).lean();
+      for (const doc of docs) {
+        if (doc && doc._id && doc.text) {
+          storeInCache(doc._id, doc.text);
+        }
+      }
+    } catch {
+      // Non-fatal: balls still return cleanly without commentary.
+    }
+  }
+
+  return balls.map((ball) => toPublicBall(ball, commentaryCache));
 }
 
 /**

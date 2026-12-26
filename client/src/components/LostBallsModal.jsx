@@ -1,18 +1,31 @@
 import { useEffect, useRef } from 'react';
 
-export default function LostBallsModal({ missed, shown, onClose }) {
-  const okButtonRef = useRef(null);
+export default function LostBallsModal({
+  missed,
+  oldestAvailableSeq,
+  fromSeq,
+  onLoadMissed,
+  onSkip,
+}) {
+  const loadBtnRef = useRef(null);
 
   useEffect(() => {
-    okButtonRef.current?.focus();
+    loadBtnRef.current?.focus();
     function handleKeyDown(event) {
       if (event.key === 'Escape') {
-        onClose();
+        onSkip();
       }
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [onSkip]);
+
+  const unavailableCount =
+    typeof oldestAvailableSeq === 'number' &&
+    typeof fromSeq === 'number' &&
+    oldestAvailableSeq > fromSeq + 1
+      ? oldestAvailableSeq - (fromSeq + 1)
+      : 0;
 
   return (
     <div
@@ -20,7 +33,7 @@ export default function LostBallsModal({ missed, shown, onClose }) {
       role="presentation"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
-          onClose();
+          onSkip();
         }
       }}
     >
@@ -35,16 +48,28 @@ export default function LostBallsModal({ missed, shown, onClose }) {
           You caught up to live play
         </h2>
         <p id="lost-balls-desc" className="modal-body">
-          You were away for a while and missed {missed} balls. We are showing the latest {shown}. The scoreboard is up to date.
+          You were away and missed {missed} balls. The scoreboard is up to date. You can load the missed balls.
         </p>
-        <div className="modal-actions">
+        {unavailableCount > 0 && (
+          <p className="modal-note" role="status">
+            {unavailableCount} balls are older than we keep.
+          </p>
+        )}
+        <div className="modal-actions modal-actions-split">
           <button
-            ref={okButtonRef}
+            type="button"
+            className="btn btn-secondary"
+            onClick={onSkip}
+          >
+            Skip
+          </button>
+          <button
+            ref={loadBtnRef}
             type="button"
             className="btn btn-primary"
-            onClick={onClose}
+            onClick={onLoadMissed}
           >
-            OK
+            Load missed balls
           </button>
         </div>
       </div>

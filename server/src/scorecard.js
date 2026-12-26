@@ -7,7 +7,12 @@ export function isLegalDelivery(ball) {
   if (typeof ball.isLegal === 'boolean') {
     return ball.isLegal;
   }
-  return ball.extraType !== 'wide' && ball.extraType !== 'no-ball';
+  return (
+    ball.extraType !== 'wide' &&
+    ball.extraType !== 'no-ball' &&
+    ball.extraType !== 'w' &&
+    ball.extraType !== 'nb'
+  );
 }
 
 export function formatOvers(legalBalls) {

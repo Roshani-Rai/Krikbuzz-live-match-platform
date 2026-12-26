@@ -1,6 +1,6 @@
 import { getToken } from './storage.js';
 
-async function request(path, { method = 'GET', body, auth = false, timeoutMs = 0 } = {}) {
+async function request(path, { method = 'GET', body, auth = false, timeoutMs = 0, signal } = {}) {
   const headers = {};
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -14,8 +14,10 @@ async function request(path, { method = 'GET', body, auth = false, timeoutMs = 0
 
   let controller = null;
   let timer = null;
-  if (timeoutMs > 0 && typeof AbortController !== 'undefined') {
+  let activeSignal = signal;
+  if (timeoutMs > 0 && !signal && typeof AbortController !== 'undefined') {
     controller = new AbortController();
+    activeSignal = controller.signal;
     timer = setTimeout(() => controller.abort(), timeoutMs);
   }
 
@@ -25,7 +27,7 @@ async function request(path, { method = 'GET', body, auth = false, timeoutMs = 0
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: controller ? controller.signal : undefined,
+      signal: activeSignal,
     });
   } catch (err) {
     const isAbort = err && err.name === 'AbortError';
@@ -114,9 +116,21 @@ export function getMatchBallsApi(matchId, since = 0) {
   return request(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`);
 }
 
-export function getOlderMatchBallsApi(matchId, beforeSeq) {
+export function getMatchBallsAfterApi(matchId, afterSeq, limit = 200, { signal } = {}) {
   return request(
-    `/api/matches/${encodeURIComponent(matchId)}/balls?before=${encodeURIComponent(beforeSeq)}`
+    `/api/matches/${encodeURIComponent(matchId)}/balls?after=${encodeURIComponent(
+      afterSeq
+    )}&limit=${encodeURIComponent(limit)}`,
+    { auth: true, signal }
+  );
+}
+
+export function getOlderMatchBallsApi(matchId, beforeSeq, limit = 50) {
+  return request(
+    `/api/matches/${encodeURIComponent(matchId)}/balls?before=${encodeURIComponent(
+      beforeSeq
+    )}&limit=${encodeURIComponent(limit)}`,
+    { auth: true }
   );
 }
 

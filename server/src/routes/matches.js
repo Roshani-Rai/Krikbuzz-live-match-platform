@@ -1,6 +1,7 @@
 import { Router } from 'express';
+import jwt from 'jsonwebtoken';
 import { Match, toPublicMatch } from '../models/Match.js';
-import { Ball, toPublicBall } from '../models/Ball.js';
+import { Ball } from '../models/Ball.js';
 import { computeMatchScorecards } from '../scorecard.js';
 import { simulateNextBall } from '../services/simulator.js';
 import {
@@ -8,11 +9,66 @@ import {
   getLeaderboard,
   getUserPredictions,
 } from '../services/predictionService.js';
-import { getRecentChatMessages, postChatMessage } from '../services/chatService.js';
+import {
+  createRateLimiter,
+  getRecentChatMessages,
+  postChatMessage,
+} from '../services/chatService.js';
+import { toPublicBallsWithCommentary } from '../services/commentaryService.js';
 import { askMatch } from '../services/askService.js';
 import { getLatestInningsSummary } from '../services/summaryService.js';
-import { getReplayMaxBalls } from '../config.js';
+import { getJwtSecret, getReplayMaxBalls } from '../config.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
+
+export const HISTORY_RATE_LIMIT_MAX = 30;
+export const HISTORY_RATE_LIMIT_WINDOW_MS = 60_000;
+export const HISTORY_MAX_LIMIT = 200;
+
+export const historyRateLimiter = createRateLimiter({
+  max: HISTORY_RATE_LIMIT_MAX,
+  windowMs: HISTORY_RATE_LIMIT_WINDOW_MS,
+});
+
+export function resetHistoryRateLimiter() {
+  historyRateLimiter.reset();
+}
+
+function getHistoryRateLimitKey(req) {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (token) {
+      try {
+        const payload = jwt.verify(token, getJwtSecret());
+        if (payload && typeof payload.sub === 'string') {
+          return `user:${payload.sub}`;
+        }
+      } catch {
+        // Invalid token falls back to IP limiting below.
+      }
+    }
+  }
+  const forwarded = req.headers['x-forwarded-for'];
+  const ip =
+    (typeof forwarded === 'string' && forwarded.split(',')[0].trim()) ||
+    req.ip ||
+    req.socket?.remoteAddress ||
+    'unknown';
+  return `ip:${ip}`;
+}
+
+function parsePageLimit(rawLimit, fallbackLimit) {
+  if (rawLimit === undefined || rawLimit === '') {
+    return Math.min(HISTORY_MAX_LIMIT, Math.max(1, fallbackLimit));
+  }
+  const raw = String(rawLimit);
+  if (!/^\d+$/.test(raw)) {
+    return null;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (parsed < 1) return null;
+  return Math.min(HISTORY_MAX_LIMIT, parsed);
+}
 
 const router = Router();
 
@@ -44,6 +100,15 @@ router.get('/', async (_req, res, next) => {
 
 router.get('/:id/balls', async (req, res, next) => {
   try {
+    const limitCheck = await historyRateLimiter.check(getHistoryRateLimitKey(req));
+    if (!limitCheck.allowed) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((limitCheck.retryAfterMs || 1000) / 1000));
+      res.set('Retry-After', String(retryAfterSeconds));
+      return res.status(429).json({
+        error: `Too many history requests. Please retry in ${retryAfterSeconds}s.`,
+      });
+    }
+
     const matchId = req.params.id;
     const match = await Match.findById(matchId).lean();
     if (!match) {
@@ -52,23 +117,62 @@ router.get('/:id/balls', async (req, res, next) => {
 
     const maxBalls = getReplayMaxBalls();
 
-    // Optional pagination cursor for "Load older" in the UI (additive; does not change ?since= contract).
+    // Forward cursor paging for "Load missed balls" (?after=<seq>&limit=200).
+    if (req.query.after !== undefined && req.query.after !== '') {
+      const rawAfter = String(req.query.after);
+      if (!/^\d+$/.test(rawAfter)) {
+        return res.status(400).json({ error: 'after must be a non-negative integer' });
+      }
+      const after = Number.parseInt(rawAfter, 10);
+      const pageLimit = parsePageLimit(req.query.limit, HISTORY_MAX_LIMIT);
+      if (pageLimit === null) {
+        return res.status(400).json({ error: 'limit must be a positive integer' });
+      }
+
+      const [docs, oldestBall] = await Promise.all([
+        Ball.find({ matchId, seq: { $gt: after } })
+          .sort({ seq: 1 })
+          .limit(pageLimit + 1)
+          .lean(),
+        Ball.findOne({ matchId }).sort({ seq: 1 }).select('seq').lean(),
+      ]);
+
+      const hasMore = docs.length > pageLimit;
+      const pageDocs = hasMore ? docs.slice(0, pageLimit) : docs;
+      const balls = await toPublicBallsWithCommentary(pageDocs);
+      const nextAfter = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1].seq : after;
+      const oldestAvailableSeq = oldestBall?.seq ?? null;
+
+      return res.status(200).json({
+        balls,
+        nextAfter,
+        hasMore,
+        oldestAvailableSeq,
+      });
+    }
+
+    // Optional backward cursor for "Load older" in the UI (additive; does not change ?since= contract).
     if (req.query.before !== undefined && req.query.before !== '') {
       const rawBefore = String(req.query.before);
       if (!/^\d+$/.test(rawBefore)) {
         return res.status(400).json({ error: 'before must be a non-negative integer' });
       }
       const before = Number.parseInt(rawBefore, 10);
+      const pageLimit = parsePageLimit(req.query.limit, maxBalls);
+      if (pageLimit === null) {
+        return res.status(400).json({ error: 'limit must be a positive integer' });
+      }
+
       const olderDocs = await Ball.find({
         matchId,
         seq: { $lt: before },
       })
         .sort({ seq: -1 })
-        .limit(maxBalls + 1)
+        .limit(pageLimit + 1)
         .lean();
 
-      const hasMore = olderDocs.length > maxBalls;
-      const olderBalls = olderDocs.slice(0, maxBalls).reverse().map(toPublicBall);
+      const hasMore = olderDocs.length > pageLimit;
+      const olderBalls = await toPublicBallsWithCommentary(olderDocs.slice(0, pageLimit).reverse());
       return res.status(200).json({
         balls: olderBalls,
         hasMore,
@@ -97,7 +201,7 @@ router.get('/:id/balls', async (req, res, next) => {
     if (docs.length > maxBalls) {
       const latestSeq = Number(match.lastSeq) || 0;
       const missed = Math.max(latestSeq - since, docs.length);
-      const newestBalls = docs.slice(0, maxBalls).reverse().map(toPublicBall);
+      const newestBalls = await toPublicBallsWithCommentary(docs.slice(0, maxBalls).reverse());
       return res.status(200).json({
         balls: newestBalls,
         truncated: true,
@@ -105,8 +209,9 @@ router.get('/:id/balls', async (req, res, next) => {
       });
     }
 
+    const balls = await toPublicBallsWithCommentary(docs.reverse());
     return res.status(200).json({
-      balls: docs.reverse().map(toPublicBall),
+      balls,
     });
   } catch (err) {
     return next(err);
